@@ -107,6 +107,8 @@ jobs:
 
       - name: 1. Menerapkan Konfigurasi Dasar & Injeksi Multi-Tenant
         env:
+          INPUT_TID: ${{ github.event.inputs.tenant_id }}
+          INPUT_SLUG: ${{ github.event.inputs.tenant_slug }}
           INPUT_APP_NAME: ${{ github.event.inputs.app_name }}
           INPUT_PACKAGE_NAME: ${{ github.event.inputs.package_name }}
           INPUT_APP_URL: ${{ github.event.inputs.app_url }}
@@ -116,14 +118,15 @@ jobs:
         run: |
           echo "Memproses Parameter Dinamis Multi-Tenant..."
 
-          # [1] INJEKSI PYTHON UNTUK NAMA APLIKASI, URL WEBVIEW & GOOGLE-SERVICES FALLBACK
+          # [1] INJEKSI PYTHON UNTUK NAMA APLIKASI, URL WEBVIEW & WARNA TEMA
           cat << 'EOF' > inject_config.py
-          import glob, re, os, json
+          import glob, re, os
           from xml.sax.saxutils import escape as xml_escape
 
+          slug    = re.sub(r'[^a-z0-9_-]', '', os.environ.get('INPUT_SLUG', '').strip().lower())
           name    = os.environ.get('INPUT_APP_NAME', '').strip()
-          pkg     = os.environ.get('INPUT_PACKAGE_NAME', '').strip()
           app_url = os.environ.get('INPUT_APP_URL', '').strip()
+          theme   = os.environ.get('INPUT_THEME_COLOR', '').strip()
 
           if name:
               xml_name = xml_escape(name)
@@ -150,13 +153,30 @@ jobs:
                       f.write(c)
 
           if app_url:
+              if slug and not re.search(r'[?&]app=', app_url):
+                  sep = '&' if '?' in app_url else '?'
+                  app_url = f"{app_url}{sep}app={slug}"
               print(f"Mengganti URL Webview menjadi: {app_url}")
               for path in glob.glob('app/src/main/java/**/*.java', recursive=True):
                   with open(path, 'r', encoding='utf-8') as f:
                       c = f.read()
                   c_new = re.sub(
-                      r'(String [a-zA-Z_0-9]+ = )"https?://[^"]+";',
+                      r'(String\s+APP_URL\s*=\s*)"https?://[^"]+";',
                       lambda m: m.group(1) + '"' + app_url + '";',
+                      c
+                  )
+                  if c_new != c:
+                      with open(path, 'w', encoding='utf-8') as f:
+                          f.write(c_new)
+
+          if theme and re.match(r'^#[0-9a-fA-F]{6}$', theme):
+              print(f"Menyuntikkan Warna Tema ke Java: {theme}")
+              for path in glob.glob('app/src/main/java/**/*.java', recursive=True):
+                  with open(path, 'r', encoding='utf-8') as f:
+                      c = f.read()
+                  c_new = re.sub(
+                      r'(String\s+(?:THEME_COLOR|activeThemeColor)\s*=\s*)"#[0-9a-fA-F]{6}";',
+                      lambda m: m.group(1) + '"' + theme + '";',
                       c
                   )
                   if c_new != c:
@@ -177,6 +197,7 @@ jobs:
           fi
           if [ -n "${{ github.event.inputs.logo_url }}" ]; then
             curl -fL -A "$UA" -o app/src/main/res/drawable/ic_launcher.png "${{ github.event.inputs.logo_url }}"
+            find app/src/main/res -type f -name "ic_launcher.png" -exec cp app/src/main/res/drawable/ic_launcher.png {} +
           fi
           if [ -n "${{ github.event.inputs.splash_url }}" ]; then
             curl -fL -A "$UA" -o app/src/main/res/drawable/splash_logo.png "${{ github.event.inputs.splash_url }}"

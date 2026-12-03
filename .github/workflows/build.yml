@@ -196,8 +196,11 @@ jobs:
             curl -fL -A "$UA" -o app/google-services.json "$INPUT_GS_URL"
           fi
           if [ -n "${{ github.event.inputs.logo_url }}" ]; then
-            curl -fL -A "$UA" -o app/src/main/res/drawable/ic_launcher.png "${{ github.event.inputs.logo_url }}"
-            find app/src/main/res -type f -name "ic_launcher.png" -exec cp app/src/main/res/drawable/ic_launcher.png {} +
+            curl -fL -A "$UA" -o tmp_logo.png "${{ github.event.inputs.logo_url }}"
+            mkdir -p app/src/main/res/drawable
+            cp -f tmp_logo.png app/src/main/res/drawable/ic_launcher.png
+            find app/src/main/res -type f \( -name "ic_launcher.png" -o -name "ic_launcher_round.png" \) -exec cp -f tmp_logo.png {} +
+            rm -f tmp_logo.png
           fi
           if [ -n "${{ github.event.inputs.splash_url }}" ]; then
             curl -fL -A "$UA" -o app/src/main/res/drawable/splash_logo.png "${{ github.event.inputs.splash_url }}"

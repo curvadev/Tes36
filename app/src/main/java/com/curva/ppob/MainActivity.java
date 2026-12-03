@@ -60,7 +60,6 @@ import android.widget.RelativeLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
-// IMPORT UNTUK GESTURE BACK ANDROID 13+
 import android.window.OnBackInvokedDispatcher;
 import android.window.OnBackInvokedCallback;
 
@@ -85,6 +84,7 @@ public class MainActivity extends Activity {
 
     private WebView webView;
     private RelativeLayout splash;
+    private View topStatusStrip;
     private Handler splashHandler = new Handler();
     private Handler delayHandler = new Handler();
 
@@ -97,17 +97,15 @@ public class MainActivity extends Activity {
     private static final int BARCODE_SCAN_REQUEST = 1004;
     private static final int REQUEST_BLUETOOTH_PERMISSION = 1005;
     private static final int REQUEST_NOTIFICATION_PERMISSION = 1006;
-    private static final int REQUEST_STORAGE_PERMISSION = 1007; // Android 9 ke bawah
+    private static final int REQUEST_STORAGE_PERMISSION = 1007;
     private static final int REQUEST_APP_LOCK = 9999;
 
-    // Warna latar halaman web (samakan dengan body halaman: #f3f4f6)
     private static final String PAGE_BG_COLOR = "#F3F4F6";
-    private static final String THEME_COLOR = "#1791f4";
+    private String activeThemeColor = "#1791f4";
 
     private boolean isAppUnlocked = false;
     private boolean doubleBackToExitPressedOnce = false;
 
-    // [BARU] Status splash: hilang hanya jika app lock lolos DAN halaman sudah termuat
     private boolean pageReady = false;
     private boolean lockPassed = false;
     private boolean splashHidden = false;
@@ -119,9 +117,6 @@ public class MainActivity extends Activity {
     public int SPLASH_TIME = 1000; // [DIUBAH] waktu tampil minimal (ms), sebelumnya 3000
     // =======================================================
 
-    // =========================================
-    // WEBVIEW KHUSUS: MENOLAK GOOGLE AUTOFILL
-    // =========================================
     @TargetApi(Build.VERSION_CODES.O)
     private static class NoAutofillWebView extends WebView {
 
@@ -136,38 +131,61 @@ public class MainActivity extends Activity {
 
         @Override
         public void onProvideAutofillVirtualStructure(ViewStructure structure, int flags) {
-            // sengaja kosong: struktur form tidak dikirim ke Google
         }
 
         @Override
         public void autofill(SparseArray<AutofillValue> values) {
-            // sengaja kosong: tidak menerima pengisian otomatis
         }
     }
 
     private String getHomeUrl() {
-        String url = APP_URL;
-        if (!url.endsWith("/")) url += "/";
+        String raw = APP_URL == null ? "" : APP_URL.trim();
+        String base = raw;
+        String query = "";
+
+        int qIdx = raw.indexOf('?');
+        if (qIdx >= 0) {
+            base = raw.substring(0, qIdx);
+            query = raw.substring(qIdx);
+        }
+
+        String lowerBase = base.toLowerCase();
+        if (lowerBase.endsWith(".html") || lowerBase.endsWith(".php")) {
+            return base + query;
+        }
+
+        if (!base.endsWith("/")) {
+            base += "/";
+        }
 
         if (getPackageName().toLowerCase().contains("admin")) {
-            if (!url.endsWith(".php")) url += "login.php";
+            base += "login.php";
         } else {
-            if (!url.endsWith(".php")) url += "index.php";
+            base += "index.php";
         }
-        return url;
+        return base + query;
     }
 
     private String getRootApiUrl() {
-        String url = APP_URL;
-        if (!url.endsWith("/")) url += "/";
-        return url.replace("admin/", "");
+        String raw = APP_URL == null ? "" : APP_URL.trim();
+        int qIdx = raw.indexOf('?');
+        if (qIdx >= 0) {
+            raw = raw.substring(0, qIdx);
+        }
+        try {
+            Uri uri = Uri.parse(raw);
+            String path = uri.getPath();
+            if (path == null) path = "/";
+            path = path.replaceAll("/(auth|admin)(/.*)?$", "/");
+            path = path.replaceAll("/[^/]+\\.(php|html)$", "/");
+            if (!path.endsWith("/")) path += "/";
+            return uri.getScheme() + "://" + uri.getAuthority() + path;
+        } catch (Exception e) {
+            if (!raw.endsWith("/")) raw += "/";
+            return raw.replace("admin/", "");
+        }
     }
 
-    // =========================================
-    // [BARU] SPINNER DOT ORBIT
-    // 8 titik melingkar, titik terdepan paling besar & terang,
-    // titik di belakangnya mengecil dan memudar (efek ekor komet).
-    // =========================================
     private class ModernSpinner extends View {
         private static final int DOT_COUNT = 8;
         private static final long CYCLE_MS = 900L;
@@ -203,7 +221,6 @@ public class MainActivity extends Activity {
                 float x = cx + (float) Math.cos(angle) * orbit;
                 float y = cy + (float) Math.sin(angle) * orbit;
 
-                // jarak titik i di belakang "kepala" (0 = kepala)
                 float behind = (head - i + DOT_COUNT) % DOT_COUNT;
                 float intensity = 1f - (behind / DOT_COUNT);
                 intensity = intensity * intensity;
@@ -219,6 +236,11 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
+        String savedTheme = getSharedPreferences("CurvaPrefs", MODE_PRIVATE).getString("tenant_theme_color", "");
+        if (savedTheme != null && savedTheme.matches("^#[0-9a-fA-F]{6}$")) {
+            activeThemeColor = savedTheme;
+        }
+
         try {
             if (getPackageName().toLowerCase().contains("admin")) {
                 FirebaseMessaging.getInstance().subscribeToTopic("admin_notif");
@@ -229,15 +251,12 @@ public class MainActivity extends Activity {
 
         setSystemBarColors();
 
-        // Window background juga diabu-abukan agar tidak ada kilatan biru saat resize keyboard
         getWindow().setBackgroundDrawable(
                 new android.graphics.drawable.ColorDrawable(Color.parseColor(PAGE_BG_COLOR)));
 
-        // 1. ROOT UTAMA
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.parseColor(PAGE_BG_COLOR));
 
-        // 2. KOTAK PUTIH DI BAWAH
         View bottomWhiteBg = new View(this);
         bottomWhiteBg.setBackgroundColor(Color.WHITE);
         int navHeight = (int) (100 * getResources().getDisplayMetrics().density);
@@ -246,22 +265,19 @@ public class MainActivity extends Activity {
         bottomParams.gravity = Gravity.BOTTOM;
         root.addView(bottomWhiteBg, bottomParams);
 
-        // STRIP BIRU DI ATAS (zona status bar)
         int statusId = getResources().getIdentifier("status_bar_height", "dimen", "android");
         int statusH = statusId > 0
                 ? getResources().getDimensionPixelSize(statusId)
                 : (int) (24 * getResources().getDisplayMetrics().density);
-        View topBlue = new View(this);
-        topBlue.setBackgroundColor(Color.parseColor(THEME_COLOR));
+        topStatusStrip = new View(this);
+        topStatusStrip.setBackgroundColor(Color.parseColor(activeThemeColor));
         FrameLayout.LayoutParams topParams = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, statusH);
         topParams.gravity = Gravity.TOP;
-        root.addView(topBlue, topParams);
+        root.addView(topStatusStrip, topParams);
 
-        // 3. PEMBUNGKUS WEBVIEW
         FrameLayout contentWrapper = new FrameLayout(this);
         contentWrapper.setFitsSystemWindows(true);
-        // contentWrapper sengaja TRANSPARAN agar strip biru status bar (topBlue) terlihat
 
         webView = new NoAutofillWebView(this);
         webView.setBackgroundColor(Color.parseColor(PAGE_BG_COLOR));
@@ -290,9 +306,8 @@ public class MainActivity extends Activity {
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
 
-        // 4. SPLASH SCREEN
         splash = new RelativeLayout(this);
-        splash.setBackgroundColor(Color.parseColor(THEME_COLOR));
+        splash.setBackgroundColor(Color.parseColor(activeThemeColor));
         splash.setClickable(true);
         splash.setFocusable(true);
 
@@ -358,7 +373,6 @@ public class MainActivity extends Activity {
                 FrameLayout.LayoutParams.MATCH_PARENT));
         setContentView(root);
 
-        // [BARU] animasi masuk splash: loading muncul halus, background zoom pelan
         bottomLayout.setAlpha(0f);
         bottomLayout.animate().alpha(1f).setDuration(350).start();
         bgImage.animate().scaleX(1.06f).scaleY(1.06f).setDuration(2500).start();
@@ -392,7 +406,6 @@ public class MainActivity extends Activity {
                     } catch (Exception e) {}
                     return true;
                 }
-                // biarkan URL unduhan ditangani WebView -> DownloadListener
                 return false;
             }
 
@@ -406,7 +419,6 @@ public class MainActivity extends Activity {
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
 
-                // [BARU] halaman sudah siap -> splash boleh hilang
                 pageReady = true;
                 tryHideSplash();
 
@@ -466,7 +478,6 @@ public class MainActivity extends Activity {
                 }
             }, SPLASH_TIME);
 
-            // [BARU] batas aman: splash tidak akan menggantung lebih dari 5 detik
             splashHandler.postDelayed(new Runnable() {
                 @Override
                 public void run() {
@@ -489,28 +500,40 @@ public class MainActivity extends Activity {
         }
     }
 
-    // =========================================
-    // DISABLE AUTOFILL
-    // =========================================
+    private void applyDynamicThemeColor(final String hexColor) {
+        if (hexColor == null || !hexColor.matches("^#[0-9a-fA-F]{6}$")) return;
+        activeThemeColor = hexColor;
+        getSharedPreferences("CurvaPrefs", MODE_PRIVATE).edit().putString("tenant_theme_color", hexColor).apply();
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    int color = Color.parseColor(hexColor);
+                    if (topStatusStrip != null) topStatusStrip.setBackgroundColor(color);
+                    if (splash != null) splash.setBackgroundColor(color);
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                        getWindow().setStatusBarColor(color);
+                    }
+                } catch (Exception e) {}
+            }
+        });
+    }
+
     private void disableAutofill(View root, View contentWrapper) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-
             getWindow().getDecorView().setImportantForAutofill(
                 View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
             );
-
             if (webView != null) {
                 webView.setImportantForAutofill(
                     View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
                 );
             }
-
             if (root != null) {
                 root.setImportantForAutofill(
                     View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
                 );
             }
-
             if (contentWrapper != null) {
                 contentWrapper.setImportantForAutofill(
                     View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
@@ -594,7 +617,7 @@ public class MainActivity extends Activity {
         }
         android.app.KeyguardManager keyguardManager = (android.app.KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP && keyguardManager != null && keyguardManager.isKeyguardSecure()) {
-            Intent intent = keyguardManager.createConfirmDeviceCredentialIntent("Keamanan Curva Payment", "Gunakan identitas Anda untuk masuk.");
+            Intent intent = keyguardManager.createConfirmDeviceCredentialIntent("Keamanan Aplikasi", "Gunakan identitas Anda untuk masuk.");
             if (intent != null) {
                 startActivityForResult(intent, REQUEST_APP_LOCK);
                 return;
@@ -603,14 +626,12 @@ public class MainActivity extends Activity {
         unlockAppAndHideSplash();
     }
 
-    // [DIUBAH] hanya menandai lock lolos; splash hilang lewat tryHideSplash()
     private void unlockAppAndHideSplash() {
         isAppUnlocked = true;
         lockPassed = true;
         tryHideSplash();
     }
 
-    // [BARU] splash hilang jika app lock lolos DAN halaman sudah termuat
     private void tryHideSplash() {
         if (splashHidden || !lockPassed || !pageReady) return;
         splashHidden = true;
@@ -754,7 +775,7 @@ public class MainActivity extends Activity {
         android.graphics.drawable.GradientDrawable btnShape = new android.graphics.drawable.GradientDrawable();
         btnShape.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
         btnShape.setCornerRadius(50);
-        btnShape.setColor(Color.parseColor("#1791f4"));
+        btnShape.setColor(Color.parseColor(activeThemeColor));
         btnUpdate.setBackground(btnShape);
 
         btnUpdate.setOnClickListener(new View.OnClickListener() {
@@ -799,7 +820,7 @@ public class MainActivity extends Activity {
     }
 
     private void showOfflineScreen(WebView view) {
-        String offlineHtml = "<html><head><meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\"></head><body style=\"display:flex;flex-direction:column;justify-content:center;align-items:center;height:100vh;margin:0;background-color:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;text-align:center;padding:20px;\"><h2 style=\"color:#1e293b;margin:0 0 10px;font-size:22px;font-weight:800;\">Koneksi Terputus</h2><p style=\"color:#64748b;font-size:15px;margin-bottom:24px;\">Silakan periksa jaringan internet Anda.</p><button onclick=\"prompt('AndroidBridge:retryConnection', '')\" style=\"background:#1791f4;color:#fff;border:none;padding:14px 32px;border-radius:16px;font-size:16px;font-weight:bold;cursor:pointer;width:100%;max-width:250px;\">Coba Lagi</button></body></html>";
+        String offlineHtml = "<html><head><meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\"></head><body style=\"display:flex;flex-direction:column;justify-content:center;align-items:center;height:100vh;margin:0;background-color:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;text-align:center;padding:20px;\"><h2 style=\"color:#1e293b;margin:0 0 10px;font-size:22px;font-weight:800;\">Koneksi Terputus</h2><p style=\"color:#64748b;font-size:15px;margin-bottom:24px;\">Silakan periksa jaringan internet Anda.</p><button onclick=\"prompt('AndroidBridge:retryConnection', '')\" style=\"background:" + activeThemeColor + ";color:#fff;border:none;padding:14px 32px;border-radius:16px;font-size:16px;font-weight:bold;cursor:pointer;width:100%;max-width:250px;\">Coba Lagi</button></body></html>";
         view.loadDataWithBaseURL(null, offlineHtml, "text/html", "UTF-8", null);
     }
 
@@ -841,9 +862,6 @@ public class MainActivity extends Activity {
         return urlToLoad;
     }
 
-    // =================================================================
-    // SHIM BRIDGE  (termasuk savePdf & saveFile)
-    // =================================================================
     private void injectAndroidBridge() {
         String js = "javascript:(function(){ if (typeof window.Android === 'undefined') { window.Android = {" +
                 "getContacts: function() { return prompt('AndroidBridge:getContacts', ''); }," +
@@ -858,6 +876,7 @@ public class MainActivity extends Activity {
                 "openApp: function(url) { prompt('AndroidBridge:openApp', url); }," +
                 "updateFCMToken: function() { prompt('AndroidBridge:updateFCMToken', ''); }," +
                 "setAppLock: function(status) { prompt('AndroidBridge:setAppLock', status); }," +
+                "setThemeColor: function(hex) { prompt('AndroidBridge:setThemeColor', hex); }," +
                 "getPrinters: function() { return prompt('AndroidBridge:getPrinters', ''); }," +
                 "printReceiptMAC: function(data) { prompt('AndroidBridge:printReceiptMAC', data); }," +
                 "savePdf: function(base64, filename) { return prompt('AndroidBridge:savePdf', base64 + '|||SPLIT|||' + (filename || 'File.pdf')); }," +
@@ -910,6 +929,10 @@ public class MainActivity extends Activity {
                 getSharedPreferences("CurvaPrefs", MODE_PRIVATE).edit().putBoolean("is_app_lock_enabled", defaultValue.equals("true")).apply();
                 result.confirm("");
                 return true;
+            } else if (action.equals("setThemeColor")) {
+                applyDynamicThemeColor(defaultValue);
+                result.confirm("");
+                return true;
             } else if (action.equals("retryConnection")) {
                 runOnUiThread(new Runnable() {
                     @Override
@@ -945,8 +968,6 @@ public class MainActivity extends Activity {
                 saveImage(base64Str, fileNameStr);
                 result.confirm("");
                 return true;
-
-            // ================= SIMPAN PDF / FILE =================
             } else if (action.equals("savePdf") || action.equals("saveFile")) {
                 String b64   = defaultValue == null ? "" : defaultValue;
                 String fname = "Branding.pdf";
@@ -957,11 +978,9 @@ public class MainActivity extends Activity {
                     fname = parts.length > 1 ? parts[1] : "Branding.pdf";
                     mime  = parts.length > 2 ? parts[2] : "application/pdf";
                 }
-                result.confirm("OK");              // lepas blokir JS dulu
-                savePdfNative(b64, fname, mime);   // kerja berat di thread latar
+                result.confirm("OK");
+                savePdfNative(b64, fname, mime);
                 return true;
-            // =====================================================
-
             } else if (action.equals("printReceipt")) {
                 String textToPrint = defaultValue;
                 String logoBase64 = "";
@@ -1009,7 +1028,7 @@ public class MainActivity extends Activity {
 
         settings.setAppCacheEnabled(true);
         settings.setAppCachePath(getApplicationContext().getCacheDir().getAbsolutePath());
-        settings.setCacheMode(WebSettings.LOAD_CACHE_ELSE_NETWORK);
+        settings.setCacheMode(WebSettings.LOAD_DEFAULT);
         settings.setLoadsImagesAutomatically(true);
         settings.setBlockNetworkImage(false);
         settings.setUserAgentString(settings.getUserAgentString() + " CurvaApp");
@@ -1059,9 +1078,6 @@ public class MainActivity extends Activity {
             }
         });
 
-        // =================================================================
-        // DOWNLOAD LISTENER (untuk URL server / file non-blob)
-        // =================================================================
         webView.setDownloadListener(new DownloadListener() {
             @Override
             public void onDownloadStart(String url, String userAgent, String contentDisposition,
@@ -1070,18 +1086,18 @@ public class MainActivity extends Activity {
 
                 if (url.startsWith("blob:") || url.startsWith("data:")) {
                     showToast("File ini harus disimpan lewat tombol aplikasi");
-                    return; // DownloadManager tidak mendukung blob/data
+                    return;
                 }
                 try {
                     String name = URLUtil.guessFileName(url, contentDisposition, mimeType);
                     DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
 
                     String cookie = CookieManager.getInstance().getCookie(url);
-                    if (cookie != null) req.addRequestHeader("Cookie", cookie); // bawa sesi login
+                    if (cookie != null) req.addRequestHeader("Cookie", cookie);
                     if (userAgent != null) req.addRequestHeader("User-Agent", userAgent);
 
                     req.setTitle(name);
-                    req.setDescription("Mengunduh dari Curva Payment");
+                    req.setDescription("Mengunduh file aplikasi");
                     req.setMimeType(mimeType == null ? "application/octet-stream" : mimeType);
                     req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
                     req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name);
@@ -1098,9 +1114,6 @@ public class MainActivity extends Activity {
         });
     }
 
-    // =================================================================
-    // SIMPAN PDF KE FOLDER DOWNLOAD PUBLIK
-    // =================================================================
     private void savePdfNative(final String base64String, final String fileName, final String mimeType) {
         new Thread(new Runnable() {
             @Override
@@ -1131,7 +1144,6 @@ public class MainActivity extends Activity {
                     Uri savedUri;
 
                     if (Build.VERSION.SDK_INT >= 29) {
-                        // ---------- Android 10+ : tanpa izin penyimpanan ----------
                         ContentValues v = new ContentValues();
                         v.put(MediaStore.Downloads.DISPLAY_NAME, finalName);
                         v.put(MediaStore.Downloads.MIME_TYPE, mime);
@@ -1153,7 +1165,6 @@ public class MainActivity extends Activity {
                         savedUri = uri;
 
                     } else {
-                        // ---------- Android 6 - 9 : butuh izin tulis ----------
                         if (Build.VERSION.SDK_INT >= 23 && checkSelfPermission(
                                 android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
                                 != PackageManager.PERMISSION_GRANTED) {
@@ -1182,7 +1193,7 @@ public class MainActivity extends Activity {
                     }
 
                     notifyPdfResult(true, "PDF tersimpan di folder Download: " + finalName);
-                    openSavedPdf(savedUri, mime); // hapus baris ini bila tidak ingin langsung dibuka
+                    openSavedPdf(savedUri, mime);
 
                 } catch (final Exception e) {
                     notifyPdfResult(false, "Gagal menyimpan PDF: " + e.getMessage());
@@ -1191,7 +1202,6 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    // buka file dengan aplikasi pembaca PDF (bila ada)
     private void openSavedPdf(final Uri uri, final String mime) {
         if (uri == null) return;
         runOnUiThread(new Runnable() {
@@ -1203,14 +1213,11 @@ public class MainActivity extends Activity {
                     i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                     i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                     startActivity(i);
-                } catch (Exception e) {
-                    // tidak ada pembaca PDF terpasang: file tetap tersimpan
-                }
+                } catch (Exception e) {}
             }
         });
     }
 
-    // laporan hasil kembali ke halaman web + toast native
     private void notifyPdfResult(final boolean ok, final String msg) {
         runOnUiThread(new Runnable() {
             @Override
@@ -1483,7 +1490,7 @@ public class MainActivity extends Activity {
             Bitmap decodedByte = BitmapFactory.decodeByteArray(decodedString, 0, decodedString.length);
             File cachePath = new File(getCacheDir(), "images");
             cachePath.mkdirs();
-            File file = new File(cachePath, "struk_curva_payment.png");
+            File file = new File(cachePath, "struk_pembayaran.png");
             FileOutputStream stream = new FileOutputStream(file);
             decodedByte.compress(Bitmap.CompressFormat.PNG, 100, stream);
             stream.close();
@@ -1495,7 +1502,7 @@ public class MainActivity extends Activity {
                 shareIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 shareIntent.setDataAndType(contentUri, getContentResolver().getType(contentUri));
                 shareIntent.putExtra(Intent.EXTRA_STREAM, contentUri);
-                shareIntent.putExtra(Intent.EXTRA_TEXT, "Berikut adalah bukti pembayaran dari Curva Payment.");
+                shareIntent.putExtra(Intent.EXTRA_TEXT, "Berikut adalah bukti pembayaran.");
                 startActivity(Intent.createChooser(shareIntent, "Bagikan Struk Melalui..."));
             }
         } catch (IOException e) { e.printStackTrace(); }
@@ -1645,7 +1652,6 @@ public class MainActivity extends Activity {
                 webView.evaluateJavascript("javascript:onAndroidContactsError('Izin ditolak')", null);
             }
         }
-        // izin penyimpanan Android 9 ke bawah
         if (requestCode == REQUEST_STORAGE_PERMISSION) {
             if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
                 showToast("Izin diberikan. Silakan tekan Download lagi.");
@@ -1655,16 +1661,13 @@ public class MainActivity extends Activity {
         }
     }
 
-    // =========================================================
-    // WARNA STATUS BAR
-    // =========================================================
     private void setSystemBarColors() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             Window window = getWindow();
             window.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS | WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION);
             window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
 
-            window.setStatusBarColor(Color.parseColor("#1791f4"));
+            window.setStatusBarColor(Color.parseColor(activeThemeColor));
             window.setNavigationBarColor(Color.WHITE);
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

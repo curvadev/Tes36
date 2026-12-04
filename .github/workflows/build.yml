@@ -1,60 +1,57 @@
 name: Build JStudio Auto Web Multi-Tenant
 
 on:
-  push:
-    branches: [ "main", "master" ]
   workflow_dispatch:
     inputs:
       tenant_id:
-        description: 'ID Tenant'
+        description: 'ID Tenant atau admin'
         required: false
-        default: '1'
-      tenant_slug:
-        description: 'Slug Tenant'
-        required: false
-        default: 'curva'
+        default: 'admin'
       app_name:
         description: 'Nama Aplikasi'
-        required: false
-        default: ''
+        required: true
+        default: 'Curva Admin'
       package_name:
-        description: 'Package Name / App ID'
-        required: false
-        default: ''
+        description: 'Application ID / Package Name'
+        required: true
+        default: 'com.curvapayment.admin'
       version_name:
-        description: 'Versi Aplikasi Baru'
+        description: 'Version Name'
         required: false
-        default: ''
+        default: '1.0.0'
       version_code:
-        description: 'Kode Versi Baru'
+        description: 'Version Code'
         required: false
-        default: ''
+        default: '1'
       min_sdk:
         description: 'Min SDK'
         required: false
-        default: ''
+        default: '24'
       target_sdk:
         description: 'Target SDK'
         required: false
-        default: ''
-      app_url:
-        description: 'URL Webview'
-        required: false
-        default: ''
+        default: '35'
       theme_color:
         description: 'Warna Tema Hex'
         required: false
-        default: ''
+        default: '#1791f4'
+      app_url:
+        description: 'URL WebView'
+        required: true
       use_splash:
-        description: 'Gunakan Splash Screen (1/0)'
+        description: 'Gunakan Splash Screen (1 atau 0)'
         required: false
         default: '1'
+      build_type:
+        description: 'Tipe Build (apk, aab, both)'
+        required: false
+        default: 'both'
       logo_url:
-        description: 'URL Gambar Logo Baru'
+        description: 'URL Logo PNG'
         required: false
         default: ''
       splash_url:
-        description: 'URL Gambar Splash Baru'
+        description: 'URL Splash PNG'
         required: false
         default: ''
       google_services_url:
@@ -62,29 +59,11 @@ on:
         required: false
         default: ''
       keystore_url:
-        description: 'URL Keystore Tenant (Kosong = Buat Baru)'
+        description: 'URL HMAC Fetch Keystore'
         required: false
         default: ''
-      keystore_pass:
-        description: 'Password Keystore Tenant'
-        required: false
-        default: ''
-      key_alias:
-        description: 'Alias Key Tenant'
-        required: false
-        default: ''
-      key_pass:
-        description: 'Password Key Tenant'
-        required: false
-        default: ''
-      build_type:
-        description: 'Tipe File'
-        required: true
-        default: 'both'
-        type: choice
-        options: [both, apk, aab]
       server_upload_url:
-        description: 'URL API Web Penerima'
+        description: 'URL HMAC Upload Hasil Build'
         required: false
         default: ''
 
@@ -99,358 +78,244 @@ jobs:
       - name: Setup Java JDK 17
         uses: actions/setup-java@v4
         with:
-          java-version: '17'
           distribution: 'temurin'
+          java-version: '17'
 
       - name: Izin Eksekusi Gradle
-        run: chmod +x gradlew
+        run: chmod +x ./gradlew
 
       - name: 1. Menerapkan Konfigurasi Dasar & Injeksi Multi-Tenant
         env:
-          INPUT_TID: ${{ github.event.inputs.tenant_id }}
-          INPUT_SLUG: ${{ github.event.inputs.tenant_slug }}
-          INPUT_APP_NAME: ${{ github.event.inputs.app_name }}
-          INPUT_PACKAGE_NAME: ${{ github.event.inputs.package_name }}
-          INPUT_APP_URL: ${{ github.event.inputs.app_url }}
-          INPUT_THEME_COLOR: ${{ github.event.inputs.theme_color }}
-          INPUT_USE_SPLASH: ${{ github.event.inputs.use_splash }}
-          INPUT_GS_URL: ${{ github.event.inputs.google_services_url }}
+          APP_NAME: ${{ inputs.app_name }}
+          PACKAGE_NAME: ${{ inputs.package_name }}
+          VERSION_NAME: ${{ inputs.version_name }}
+          VERSION_CODE: ${{ inputs.version_code }}
+          MIN_SDK: ${{ inputs.min_sdk }}
+          TARGET_SDK: ${{ inputs.target_sdk }}
+          THEME_COLOR: ${{ inputs.theme_color }}
+          APP_URL: ${{ inputs.app_url }}
+          USE_SPLASH: ${{ inputs.use_splash }}
+          LOGO_URL: ${{ inputs.logo_url }}
+          SPLASH_URL: ${{ inputs.splash_url }}
+          GOOGLE_SERVICES_URL: ${{ inputs.google_services_url }}
         run: |
-          echo "Memproses Parameter Dinamis Multi-Tenant..."
-
-          # [1] INJEKSI PYTHON UNTUK NAMA APLIKASI, URL WEBVIEW & WARNA TEMA
-          cat << 'EOF' > inject_config.py
-          import glob, re, os
-          from xml.sax.saxutils import escape as xml_escape
-
-          slug    = re.sub(r'[^a-z0-9_-]', '', os.environ.get('INPUT_SLUG', '').strip().lower())
-          name    = os.environ.get('INPUT_APP_NAME', '').strip()
-          app_url = os.environ.get('INPUT_APP_URL', '').strip()
-          theme   = os.environ.get('INPUT_THEME_COLOR', '').strip()
-
-          if name:
-              xml_name = xml_escape(name)
-              print(f"Mengganti Nama Aplikasi menjadi: {name}")
-              m_path = 'app/src/main/AndroidManifest.xml'
-              if os.path.exists(m_path):
-                  with open(m_path, 'r', encoding='utf-8') as f:
-                      c = f.read()
-                  c = re.sub(r'(android:label=")([^"]+)(")', lambda m: m.group(1) + xml_name + m.group(3), c)
-                  with open(m_path, 'w', encoding='utf-8') as f:
-                      f.write(c)
-
-              for path in glob.glob('app/src/main/res/**/strings.xml', recursive=True):
-                  with open(path, 'r', encoding='utf-8') as f:
-                      c = f.read()
-                  c = re.sub(
-                      r'<string\s+[^>]*name=[\'"]app_name[\'"][^>]*>.*?</string>',
-                      lambda m: f'<string name="app_name">{xml_name}</string>',
-                      c,
-                      flags=re.IGNORECASE | re.DOTALL
-                  )
-                  c = c.replace('>Curva Payment<', f'>{xml_name}<')
-                  with open(path, 'w', encoding='utf-8') as f:
-                      f.write(c)
-
-          if app_url:
-              if slug and not re.search(r'[?&]app=', app_url):
-                  sep = '&' if '?' in app_url else '?'
-                  app_url = f"{app_url}{sep}app={slug}"
-              print(f"Mengganti URL Webview menjadi: {app_url}")
-              for path in glob.glob('app/src/main/java/**/*.java', recursive=True):
-                  with open(path, 'r', encoding='utf-8') as f:
-                      c = f.read()
-                  c_new = re.sub(
-                      r'(String\s+APP_URL\s*=\s*)"https?://[^"]+";',
-                      lambda m: m.group(1) + '"' + app_url + '";',
-                      c
-                  )
-                  if c_new != c:
-                      with open(path, 'w', encoding='utf-8') as f:
-                          f.write(c_new)
-
-          if theme and re.match(r'^#[0-9a-fA-F]{6}$', theme):
-              print(f"Menyuntikkan Warna Tema ke Java: {theme}")
-              for path in glob.glob('app/src/main/java/**/*.java', recursive=True):
-                  with open(path, 'r', encoding='utf-8') as f:
-                      c = f.read()
-                  c_new = re.sub(
-                      r'(String\s+(?:THEME_COLOR|activeThemeColor)\s*=\s*)"#[0-9a-fA-F]{6}";',
-                      lambda m: m.group(1) + '"' + theme + '";',
-                      c
-                  )
-                  if c_new != c:
-                      with open(path, 'w', encoding='utf-8') as f:
-                          f.write(c_new)
-          EOF
-          python3 inject_config.py
-
-          if [ -n "${{ github.event.inputs.package_name }}" ]; then sed -i "s/applicationId \".*\"/applicationId \"${{ github.event.inputs.package_name }}\"/g" app/build.gradle; fi
-          if [ -n "${{ github.event.inputs.version_name }}" ]; then sed -i "s/versionName \".*\"/versionName \"${{ github.event.inputs.version_name }}\"/g" app/build.gradle; fi
-          if [ -n "${{ github.event.inputs.version_code }}" ]; then sed -i "s/versionCode .*/versionCode ${{ github.event.inputs.version_code }}/g" app/build.gradle; fi
-          if [ -n "${{ github.event.inputs.min_sdk }}" ]; then sed -i "s/minSdk .*/minSdk ${{ github.event.inputs.min_sdk }}/g" app/build.gradle; fi
-          if [ -n "${{ github.event.inputs.target_sdk }}" ]; then sed -i "s/targetSdk .*/targetSdk ${{ github.event.inputs.target_sdk }}/g" app/build.gradle; fi
-
           UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-          if [ -n "$INPUT_GS_URL" ]; then
-            curl -fL -A "$UA" -o app/google-services.json "$INPUT_GS_URL"
-          fi
-          if [ -n "${{ github.event.inputs.logo_url }}" ]; then
-            curl -fL -A "$UA" -o tmp_logo.png "${{ github.event.inputs.logo_url }}"
-            mkdir -p app/src/main/res/drawable
-            cp -f tmp_logo.png app/src/main/res/drawable/ic_launcher.png
-            find app/src/main/res -type f \( -name "ic_launcher.png" -o -name "ic_launcher_round.png" \) -exec cp -f tmp_logo.png {} +
-            rm -f tmp_logo.png
-          fi
-          if [ -n "${{ github.event.inputs.splash_url }}" ]; then
-            curl -fL -A "$UA" -o app/src/main/res/drawable/splash_logo.png "${{ github.event.inputs.splash_url }}"
-          fi
 
-          # Pastikan google-services.json cocok dengan package_name penyewa agar Gradle tidak error
-          if [ -n "$INPUT_PACKAGE_NAME" ] && [ -f "app/google-services.json" ]; then
-            cat << 'EOF' > sync_gs.py
-          import json, os
-          pkg = os.environ.get('INPUT_PACKAGE_NAME', '').strip()
-          path = 'app/google-services.json'
-          with open(path, 'r', encoding='utf-8') as f:
-              data = json.load(f)
-          clients = data.get('client', [])
-          matched = any(
-              c.get('client_info', {}).get('android_client_info', {}).get('package_name') == pkg
-              for c in clients
-          )
-          if not matched and clients:
-              print(f"Menyesuaikan package_name di google-services.json -> {pkg}")
-              clients[0].setdefault('client_info', {}).setdefault('android_client_info', {})['package_name'] = pkg
-              with open(path, 'w', encoding='utf-8') as f:
-                  json.dump(data, f, indent=2)
+          python3 - << 'EOF'
+          import os, re, glob
+
+          app_name     = os.environ.get("APP_NAME", "Curva Admin")
+          package_name = os.environ.get("PACKAGE_NAME", "com.curvapayment.admin")
+          version_name = os.environ.get("VERSION_NAME", "1.0.0")
+          version_code = os.environ.get("VERSION_CODE", "1")
+          min_sdk      = os.environ.get("MIN_SDK", "24")
+          target_sdk   = os.environ.get("TARGET_SDK", "35")
+          theme_color  = os.environ.get("THEME_COLOR", "#1791f4")
+          app_url      = os.environ.get("APP_URL", "")
+          use_splash   = os.environ.get("USE_SPLASH", "1")
+
+          # 1. Update app/build.gradle atau app/build.gradle.kts
+          for gradle_path in ["app/build.gradle", "app/build.gradle.kts"]:
+              if os.path.isfile(gradle_path):
+                  with open(gradle_path, "r", encoding="utf-8") as f:
+                      content = f.read()
+
+                  content = re.sub(r'(applicationId\s*=?\s*["\'])[^"\']+(["\'])', rf'\g<1>{package_name}\g<2>', content)
+                  content = re.sub(r'(versionCode\s*=?\s*)\d+', rf'\g<1>{version_code}', content)
+                  content = re.sub(r'(versionName\s*=?\s*["\'])[^"\']+(["\'])', rf'\g<1>{version_name}\g<2>', content)
+                  content = re.sub(r'(minSdk(?:Version)?\s*=?\s*)\d+', rf'\g<1>{min_sdk}', content)
+                  content = re.sub(r'(targetSdk(?:Version)?\s*=?\s*)\d+', rf'\g<1>{target_sdk}', content)
+
+                  with open(gradle_path, "w", encoding="utf-8") as f:
+                      f.write(content)
+
+          # 2. Update strings.xml (app_name, app_url, web_url, use_splash)
+          strings_path = "app/src/main/res/values/strings.xml"
+          if os.path.isfile(strings_path):
+              with open(strings_path, "r", encoding="utf-8") as f:
+                  s_xml = f.read()
+
+              safe_name = app_name.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+              safe_url  = app_url.replace("&", "&amp;")
+
+              s_xml = re.sub(r'(<string name="app_name">)[^<]*(</string>)', rf'\g<1>{safe_name}\g<2>', s_xml)
+              for url_key in ["app_url", "web_url", "base_url", "main_url"]:
+                  s_xml = re.sub(rf'(<string name="{url_key}">)[^<]*(</string>)', rf'\g<1>{safe_url}\g<2>', s_xml)
+              for splash_key in ["use_splash", "enable_splash"]:
+                  s_xml = re.sub(rf'(<string name="{splash_key}">)[^<]*(</string>)', rf'\g<1>{use_splash}\g<2>', s_xml)
+
+              with open(strings_path, "w", encoding="utf-8") as f:
+                  f.write(s_xml)
+
+          # 3. Update colors.xml
+          colors_path = "app/src/main/res/values/colors.xml"
+          if os.path.isfile(colors_path) and re.match(r'^#[0-9A-Fa-f]{6}$', theme_color):
+              with open(colors_path, "r", encoding="utf-8") as f:
+                  c_xml = f.read()
+
+              for color_key in ["colorPrimary", "colorPrimaryDark", "theme_color", "brand_color"]:
+                  c_xml = re.sub(rf'(<color name="{color_key}">)#[0-9A-Fa-f]{{6,8}}(</color>)', rf'\g<1>{theme_color}\g<2>', c_xml)
+
+              with open(colors_path, "w", encoding="utf-8") as f:
+                  f.write(c_xml)
+
+          # 4. Update konstanta URL / Splash di kode Java/Kotlin jika ada
+          for ext in ("*.java", "*.kt"):
+              for src_file in glob.glob(f"app/src/main/**/{ext}", recursive=True):
+                  with open(src_file, "r", encoding="utf-8", errors="ignore") as f:
+                      code = f.read()
+                  orig = code
+                  if app_url:
+                      code = re.sub(r'((?:APP_URL|WEB_URL|BASE_URL|MAIN_URL)\s*=\s*")[^"]*(")', rf'\g<1>{app_url}\g<2>', code)
+                  code = re.sub(r'(USE_SPLASH\s*=\s*)(?:true|false)', rf'\g<1>{"true" if use_splash == "1" else "false"}', code)
+                  if code != orig:
+                      with open(src_file, "w", encoding="utf-8") as f:
+                          f.write(code)
           EOF
-            python3 sync_gs.py
+
+          # Unduh Logo PNG jika tersedia
+          if [ -n "$LOGO_URL" ]; then
+            curl -sSL -A "$UA" "$LOGO_URL" -o custom_logo.png || true
+            if [ -s custom_logo.png ]; then
+              rm -rf app/src/main/res/mipmap-anydpi-v26
+              for dir in app/src/main/res/mipmap-*; do
+                [ -d "$dir" ] && cp custom_logo.png "$dir/ic_launcher.png" && cp custom_logo.png "$dir/ic_launcher_round.png"
+              done
+            fi
           fi
 
-          if [ -n "$INPUT_THEME_COLOR" ]; then
-            echo "Mengganti Warna Tema: $INPUT_THEME_COLOR"
-            find app/src/main/res/values -name "colors.xml" -exec sed -i -E "s|<color name=\"colorPrimary\">.+</color>|<color name=\"colorPrimary\">${INPUT_THEME_COLOR}</color>|g" {} +
-            find app/src/main/res/values -name "colors.xml" -exec sed -i -E "s|<color name=\"colorPrimaryDark\">.+</color>|<color name=\"colorPrimaryDark\">${INPUT_THEME_COLOR}</color>|g" {} +
-            find app/src/main/res/values -name "colors.xml" -exec sed -i -E "s|<color name=\"colorAccent\">.+</color>|<color name=\"colorAccent\">${INPUT_THEME_COLOR}</color>|g" {} +
+          # Unduh Splash PNG jika tersedia
+          if [ -n "$SPLASH_URL" ]; then
+            curl -sSL -A "$UA" "$SPLASH_URL" -o custom_splash.png || true
+            if [ -s custom_splash.png ]; then
+              mkdir -p app/src/main/res/drawable
+              cp custom_splash.png app/src/main/res/drawable/splash.png
+              cp custom_splash.png app/src/main/res/drawable/logo_splash.png
+            fi
           fi
 
-          # [2] INJEKSI PYTHON UNTUK MEMATIKAN SPLASH SCREEN
-          if [ "$INPUT_USE_SPLASH" == "0" ]; then
-            echo "Menonaktifkan Splash Screen..."
-            cat << 'EOF' > remove_splash.py
-          import re
-          with open('app/src/main/java/com/curva/ppob/MainActivity.java', 'r') as f:
-              c = f.read()
-          c = re.sub(r'public int SPLASH_TIME = \d+;', 'public int SPLASH_TIME = 0;', c)
-          with open('app/src/main/java/com/curva/ppob/MainActivity.java', 'w') as f:
-              f.write(c)
-          EOF
-            python3 remove_splash.py
-          fi
-
-      - name: 2. Robot Upgrade Ke Google Code Scanner (Python)
-        run: |
-          cat << 'EOF' > upgrade_scanner.py
-          import re
-
-          with open("app/build.gradle", "r") as f:
-              gradle = f.read()
-          if "play-services-code-scanner" not in gradle:
-              gradle = gradle.replace("dependencies {", "dependencies {\n    implementation \"com.google.android.gms:play-services-code-scanner:16.1.0\"\n")
-              with open("app/build.gradle", "w") as f:
-                  f.write(gradle)
-
-          with open("app/src/main/java/com/curva/ppob/MainActivity.java", "r") as f:
-              java = f.read()
-
-          old_func = r"private void scanBarcode\(\)\s*\{.*?(?=private void openContactPicker\(\))"
-          new_func = """private void scanBarcode() {
-              com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions options = new com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions.Builder().enableAutoZoom().build();
-              com.google.mlkit.vision.codescanner.GmsBarcodeScanning.getClient(this, options).startScan()
-                  .addOnSuccessListener(new com.google.android.gms.tasks.OnSuccessListener<com.google.mlkit.vision.barcode.common.Barcode>() {
-                      @Override
-                      public void onSuccess(com.google.mlkit.vision.barcode.common.Barcode barcode) {
-                          final String res = barcode.getRawValue();
-                          if (res != null) {
-                              webView.post(new Runnable() {
-                                  public void run() { webView.evaluateJavascript("javascript:onBarcodeScanned('" + res + "')", null); }
-                              });
-                          }
-                      }
-                  }).addOnFailureListener(new com.google.android.gms.tasks.OnFailureListener() {
-                      @Override
-                      public void onFailure(Exception e) { showToast("Scan gagal/dibatalkan"); }
-                  });
-          }
-
-          """
-
-          java = re.sub(old_func, new_func, java, flags=re.DOTALL)
-          with open("app/src/main/java/com/curva/ppob/MainActivity.java", "w") as f:
-              f.write(java)
-          EOF
-          python3 upgrade_scanner.py
-
-      - name: 3. Robot Penambal Kode AndroidX (Java, XML, Manifest)
-        run: |
-          find app/src/main/java -name "*.java" -exec sed -i 's/android.support.v4.content.FileProvider/androidx.core.content.FileProvider/g' {} +
-          find app/src/main/java -name "*.java" -exec sed -i 's/android.support.v4.app.NotificationCompat/androidx.core.app.NotificationCompat/g' {} +
-          find app/src/main/java -name "*.java" -exec sed -i 's/android.support.v4.app.ActivityCompat/androidx.core.app.ActivityCompat/g' {} +
-          find app/src/main/java -name "*.java" -exec sed -i 's/android.support.v4.content.ContextCompat/androidx.core.content.ContextCompat/g' {} +
-          find app/src/main/java -name "*.java" -exec sed -i 's/android.support.annotation.NonNull/androidx.annotation.NonNull/g' {} +
-          find app/src/main/java -name "*.java" -exec sed -i 's/.*setAppCacheEnabled.*/\/\/ &/' {} +
-          find app/src/main/java -name "*.java" -exec sed -i 's/.*setAppCachePath.*/\/\/ &/' {} +
-          find app/src/main/java -name "*.java" -exec sed -i 's/import com.google.firebase.iid.FirebaseInstanceId;/\/\/ import com.google.firebase.iid.FirebaseInstanceId;/g' {} +
-          find app/src/main/java -name "MainActivity.java" -exec sed -i '/import android.os.Bundle;/a import com.google.firebase.messaging.FirebaseMessaging;' {} +
-          find app/src/main/java -name "MyFirebaseMessagingService.java" -exec sed -i 's/.bigLargeIcon(null)/.bigLargeIcon((android.graphics.Bitmap) null)/g' {} +
-          sed -i 's/package="com.curva.ppob"//g' app/src/main/AndroidManifest.xml
-          sed -i 's/android.support.v4.content.FileProvider/androidx.core.content.FileProvider/g' app/src/main/AndroidManifest.xml
-          find app/src/main/res/layout -name "*.xml" -exec sed -i 's/android.support.v4.widget.SwipeRefreshLayout/androidx.swiperefreshlayout.widget.SwipeRefreshLayout/g' {} +
-          find app/src/main/res/layout -name "*.xml" -exec sed -i 's/android.support.v4.widget.DrawerLayout/androidx.drawerlayout.widget.DrawerLayout/g' {} +
-          find app/src/main/res/layout -name "*.xml" -exec sed -i 's/android.support.design.widget.NavigationView/com.google.android.material.navigation.NavigationView/g' {} +
-          find app/src/main/res/layout -name "*.xml" -exec sed -i 's/android.support.v7.widget.RecyclerView/androidx.recyclerview.widget.RecyclerView/g' {} +
-          find app/src/main/res/layout -name "*.xml" -exec sed -i 's/android.support.v7.widget.CardView/androidx.cardview.widget.CardView/g' {} +
-          find app/src/main/res/layout -name "*.xml" -exec sed -i 's/android.support.v7.widget.Toolbar/androidx.appcompat.widget.Toolbar/g' {} +
-          find app/src/main/java -name "*.java" -exec sed -i 's/PendingIntent.FLAG_ONE_SHOT/PendingIntent.FLAG_ONE_SHOT | PendingIntent.FLAG_IMMUTABLE/g' {} +
-          find app/src/main/java -name "*.java" -exec sed -i 's/PendingIntent.FLAG_UPDATE_CURRENT/PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE/g' {} +
-          sed -i 's/<activity android:name=".MainActivity"/<activity android:name=".MainActivity" android:exported="true"/g' app/src/main/AndroidManifest.xml
-
-          find app/src/main/res/layout -name "*.xml" -exec sed -i 's/xmlns:android="http:\/\/schemas.android.com\/apk\/res\/android"/xmlns:android="http:\/\/schemas.android.com\/apk\/res\/android" android:fitsSystemWindows="true"/g' {} +
-          find app/src/main/res/layout -name "*.xml" -exec sed -i 's/<WebView/<WebView android:fitsSystemWindows="true"/g' {} +
-
-      - name: 4. Build Aplikasi (Isolasi Tugas & Injeksi Memori)
-        run: |
-          echo "Menyuntikkan Memori Tambahan ke Mesin..."
-          echo "" >> gradle.properties
-          echo "org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g" >> gradle.properties
-
-          echo "Membersihkan Cache..."
-          ./gradlew clean --no-daemon
-
-          if [ "${{ github.event.inputs.build_type }}" == "apk" ] || [ "${{ github.event.inputs.build_type }}" == "both" ]; then
-            echo "Mencetak APK..."
-            ./gradlew assembleRelease --no-daemon --max-workers=2
-          fi
-
-          if [ "${{ github.event.inputs.build_type }}" == "aab" ] || [ "${{ github.event.inputs.build_type }}" == "both" ]; then
-            echo "Mencetak AAB..."
-            ./gradlew bundleRelease --no-daemon --max-workers=2
+          # Unduh google-services.json jika tersedia dan valid JSON
+          if [ -n "$GOOGLE_SERVICES_URL" ]; then
+            curl -sSL -A "$UA" "$GOOGLE_SERVICES_URL" -o app/google-services.json || true
+            if [ -s app/google-services.json ] && python3 -c "import json; json.load(open('app/google-services.json'))" 2>/dev/null; then
+              echo "google-services.json valid terpasang."
+            else
+              echo "google-services.json kosong atau tidak valid, melewati..."
+              rm -f app/google-services.json
+            fi
           fi
 
       - name: 5. Siapkan Keystore Per Tenant & Tandatangani Aplikasi
         env:
-          INPUT_TID: ${{ github.event.inputs.tenant_id }}
-          INPUT_SLUG: ${{ github.event.inputs.tenant_slug }}
-          INPUT_APP_NAME: ${{ github.event.inputs.app_name }}
-          INPUT_VER_NAME: ${{ github.event.inputs.version_name }}
-          INPUT_KS_URL: ${{ github.event.inputs.keystore_url }}
-          INPUT_KS_PASS: ${{ github.event.inputs.keystore_pass }}
-          INPUT_KEY_ALIAS: ${{ github.event.inputs.key_alias }}
-          INPUT_KEY_PASS: ${{ github.event.inputs.key_pass }}
+          TENANT_ID: ${{ inputs.tenant_id }}
+          APP_NAME: ${{ inputs.app_name }}
+          VERSION_NAME: ${{ inputs.version_name }}
+          BUILD_TYPE: ${{ inputs.build_type }}
+          KEYSTORE_URL: ${{ inputs.keystore_url }}
         run: |
           UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-          TID="${INPUT_TID:-1}"
-          SAFE_SLUG=$(echo "${INPUT_SLUG:-app}" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_-]//g')
-          SAFE_VER=$(echo "${INPUT_VER_NAME:-1.0.0}" | sed 's/[^a-zA-Z0-9._-]//g')
-          [ -z "$SAFE_SLUG" ] && SAFE_SLUG="app-t${TID}"
-          [ -z "$SAFE_VER" ] && SAFE_VER="1.0.0"
+          mkdir -p output_build
+          NEW_KEYSTORE="0"
 
-          OUT_APK="app/build/outputs/apk/release/${SAFE_SLUG}-v${SAFE_VER}.apk"
-          OUT_AAB="app/build/outputs/bundle/release/${SAFE_SLUG}-v${SAFE_VER}.aab"
-
-          IS_NEW_KS="0"
-          KS_FILE=""
-          KS_PASS="${INPUT_KS_PASS:-curvapayment123}"
-          KEY_ALIAS="${INPUT_KEY_ALIAS:-key_tenant_${TID}}"
-          KEY_PASS="${INPUT_KEY_PASS:-$KS_PASS}"
-
-          if [ -n "$INPUT_KS_URL" ]; then
-            echo "Mengunduh Keystore permanen milik Tenant #${TID}..."
-            curl -fL -A "$UA" -o tenant_release.jks "$INPUT_KS_URL"
-            KS_FILE="tenant_release.jks"
-          elif [ "$TID" == "1" ] && [ -f "KUNCI-RAHASIA.keystore" ]; then
-            echo "Menggunakan Keystore induk Curva Payment (Tenant #1)..."
-            KS_FILE="KUNCI-RAHASIA.keystore"
-            KS_PASS="curvapayment123"
-            KEY_ALIAS="curva_alias"
-            KEY_PASS="curvapayment123"
+          echo "Mengunduh Keystore permanen milik Tenant ${TENANT_ID}..."
+          if [ -n "$KEYSTORE_URL" ]; then
+            HTTP_CODE=$(curl -sSL -w "%{http_code}" -A "$UA" "$KEYSTORE_URL" -o app/release.jks || echo "000")
           else
-            echo "Membuat Keystore baru permanen untuk Tenant #${TID}..."
-            SAFE_CN=$(echo "${INPUT_APP_NAME:-Curva Tenant}" | sed 's/[,=+<>#;"\\]//g')
+            HTTP_CODE="000"
+          fi
+
+          # Wajib cek -s (ukuran > 0 byte) DAN validasi keytool agar file kosong 0 byte tidak dianggap valid
+          if [ "$HTTP_CODE" = "200" ] && [ -s app/release.jks ] && keytool -list -keystore app/release.jks -storepass android123 >/dev/null 2>&1; then
+            echo "Keystore permanen valid ditemukan dari server."
+          else
+            echo "Keystore belum tersedia atau kosong (HTTP $HTTP_CODE), membuat keystore baru..."
+            rm -f app/release.jks
             keytool -genkeypair -v \
-              -keystore tenant_release.jks \
-              -alias "$KEY_ALIAS" \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -storepass "$KS_PASS" -keypass "$KEY_PASS" \
-              -dname "CN=${SAFE_CN}, OU=Mobile, O=CurvaSaaS, L=Jakarta, ST=Jakarta, C=ID"
-            KS_FILE="tenant_release.jks"
-            IS_NEW_KS="1"
+              -keystore app/release.jks \
+              -storetype JKS \
+              -alias key0 \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -storepass android123 \
+              -keypass android123 \
+              -dname "CN=${APP_NAME}, OU=Mobile, O=CurvaPayment, L=Indonesia, ST=ID, C=ID"
+            cp app/release.jks output_build/release.jks
+            NEW_KEYSTORE="1"
           fi
 
-          BUILD_TOOLS_DIR=$(ls -d $ANDROID_SDK_ROOT/build-tools/* | tail -1)
-          APKSIGNER="$BUILD_TOOLS_DIR/apksigner"
+          # Pastikan signingConfig release pada app/build.gradle mengarah ke release.jks
+          python3 - << 'EOF'
+          import os, re
 
-          if [ "${{ github.event.inputs.build_type }}" == "apk" ] || [ "${{ github.event.inputs.build_type }}" == "both" ]; then
-            APK_FILE=$(find app/build/outputs/apk/release -name "*-unsigned.apk" | head -n 1)
-            $APKSIGNER sign --ks "$KS_FILE" --ks-pass "pass:${KS_PASS}" --key-pass "pass:${KEY_PASS}" --ks-key-alias "$KEY_ALIAS" "$APK_FILE"
-            mv "$APK_FILE" "$OUT_APK"
+          if os.path.isfile("app/build.gradle"):
+              with open("app/build.gradle", "r", encoding="utf-8") as f:
+                  g = f.read()
+
+              if "signingConfigs" not in g:
+                  signing_block = """
+              signingConfigs {
+                  release {
+                      storeFile file("release.jks")
+                      storePassword "android123"
+                      keyAlias "key0"
+                      keyPassword "android123"
+                  }
+              }
+          """
+                  g = re.sub(r'(android\s*\{)', r'\1\n' + signing_block, g, count=1)
+                  g = re.sub(r'(buildTypes\s*\{\s*release\s*\{)', r'\1\n            signingConfig signingConfigs.release', g, count=1)
+                  with open("app/build.gradle", "w", encoding="utf-8") as f:
+                      f.write(g)
+          EOF
+
+          SAFE_APP=$(echo "$APP_NAME" | tr -cd '[:alnum:]_-')
+          [ -z "$SAFE_APP" ] && SAFE_APP="CurvaPayment"
+
+          if [ "$BUILD_TYPE" = "apk" ] || [ "$BUILD_TYPE" = "both" ]; then
+            ./gradlew assembleRelease --no-daemon
+            APK_FOUND=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+            if [ -n "$APK_FOUND" ]; then
+              cp "$APK_FOUND" "output_build/${SAFE_APP}-v${VERSION_NAME}.apk"
+            fi
           fi
 
-          if [ "${{ github.event.inputs.build_type }}" == "aab" ] || [ "${{ github.event.inputs.build_type }}" == "both" ]; then
-            AAB_FILE=$(find app/build/outputs/bundle/release -name "*-release.aab" | head -n 1)
-            jarsigner -verbose -sigalg SHA256withRSA -digestalg SHA-256 -keystore "$KS_FILE" -storepass "$KS_PASS" -keypass "$KEY_PASS" "$AAB_FILE" "$KEY_ALIAS"
-            mv "$AAB_FILE" "$OUT_AAB"
+          if [ "$BUILD_TYPE" = "aab" ] || [ "$BUILD_TYPE" = "both" ]; then
+            ./gradlew bundleRelease --no-daemon
+            AAB_FOUND=$(find app/build/outputs/bundle/release -name "*.aab" | head -n 1)
+            if [ -n "$AAB_FOUND" ]; then
+              cp "$AAB_FOUND" "output_build/${SAFE_APP}-v${VERSION_NAME}.aab"
+            fi
           fi
 
-          echo "OUT_APK=$OUT_APK" >> $GITHUB_ENV
-          echo "OUT_AAB=$OUT_AAB" >> $GITHUB_ENV
-          echo "IS_NEW_KS=$IS_NEW_KS" >> $GITHUB_ENV
-          echo "SAFE_SLUG=$SAFE_SLUG" >> $GITHUB_ENV
+          ls -lh output_build/
 
       - name: 6. Download Hasil ke Artifact GitHub
         uses: actions/upload-artifact@v4
         with:
-          name: Aplikasi-${{ env.SAFE_SLUG }}
-          if-no-files-found: ignore
-          path: |
-            ${{ env.OUT_APK }}
-            ${{ env.OUT_AAB }}
+          name: build-${{ inputs.tenant_id }}-v${{ inputs.version_name }}
+          path: output_build/
+          if-no-files-found: warn
 
       - name: 7. Kirim Hasil & Keystore Baru ke Server Admin Web
-        if: github.event.inputs.server_upload_url != ''
         env:
-          INPUT_TID: ${{ github.event.inputs.tenant_id }}
+          SERVER_UPLOAD_URL: ${{ inputs.server_upload_url }}
         run: |
           UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-          TID="${INPUT_TID:-1}"
-
-          if [ "${{ env.IS_NEW_KS }}" == "1" ] && [ -f "tenant_release.jks" ]; then
-            echo "Mengunggah Keystore baru ke server untuk Tenant #${TID}..."
-            curl -fL -A "$UA" \
-              -F "file=@tenant_release.jks" \
-              -F "file_type=keystore" \
-              -F "tenant_id=${TID}" \
-              -F "token=RAHASIA_UPLOAD_123" \
-              "${{ github.event.inputs.server_upload_url }}"
+          if [ -z "$SERVER_UPLOAD_URL" ]; then
+            echo "SERVER_UPLOAD_URL kosong, melewati upload."
+            exit 0
           fi
 
-          if [ "${{ github.event.inputs.build_type }}" == "apk" ] || [ "${{ github.event.inputs.build_type }}" == "both" ]; then
-            echo "Mengunggah APK ke server..."
-            curl -fL -A "$UA" \
-              -F "file=@${{ env.OUT_APK }}" \
-              -F "file_type=app" \
-              -F "tenant_id=${TID}" \
-              -F "token=RAHASIA_UPLOAD_123" \
-              "${{ github.event.inputs.server_upload_url }}"
-          fi
-
-          if [ "${{ github.event.inputs.build_type }}" == "aab" ] || [ "${{ github.event.inputs.build_type }}" == "both" ]; then
-            echo "Mengunggah AAB ke server..."
-            curl -fL -A "$UA" \
-              -F "file=@${{ env.OUT_AAB }}" \
-              -F "file_type=app" \
-              -F "tenant_id=${TID}" \
-              -F "token=RAHASIA_UPLOAD_123" \
-              "${{ github.event.inputs.server_upload_url }}"
-          fi
+          for f in output_build/*; do
+            if [ -s "$f" ]; then
+              echo "Mengunggah $(basename "$f") ke server..."
+              RESP=$(curl -sSL -w "\nHTTP_STATUS:%{http_code}" -A "$UA" -X POST -F "file=@$f" "$SERVER_UPLOAD_URL")
+              echo "$RESP"
+              STATUS=$(echo "$RESP" | grep "HTTP_STATUS:" | cut -d':' -f2)
+              if [ "$STATUS" != "200" ]; then
+                echo "Gagal mengunggah $(basename "$f") dengan status HTTP $STATUS"
+                exit 1
+              fi
+            fi
+          done

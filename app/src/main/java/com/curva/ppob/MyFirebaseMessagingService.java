@@ -11,7 +11,7 @@ import android.graphics.BitmapFactory;
 import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
-import androidx.core.app.NotificationCompat; // Menggunakan AndroidX agar lebih stabil
+import androidx.core.app.NotificationCompat;
 
 import com.google.firebase.messaging.FirebaseMessagingService;
 import com.google.firebase.messaging.RemoteMessage;
@@ -145,14 +145,14 @@ public class MyFirebaseMessagingService extends FirebaseMessagingService {
                 .setAutoCancel(true)
                 .setSound(defaultSoundUri)
                 .setVibrate(new long[]{0, 500, 200, 500})
-                .setPriority(NotificationCompat.PRIORITY_MAX) // Paksa melayang
+                .setPriority(NotificationCompat.PRIORITY_MAX)
                 .setDefaults(NotificationCompat.DEFAULT_ALL)
                 .setContentIntent(pendingIntent);
 
             if (imageBitmap != null) {
                 builder.setStyle(new NotificationCompat.BigPictureStyle()
                                  .bigPicture(imageBitmap)
-                                 .bigLargeIcon(null));
+                                 .bigLargeIcon((Bitmap) null));
             } else {
                 builder.setStyle(new NotificationCompat.BigTextStyle()
                                  .bigText(messageBody));

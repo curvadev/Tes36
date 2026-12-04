@@ -7,6 +7,10 @@ on:
         description: 'ID Tenant atau admin'
         required: false
         default: 'admin'
+      tenant_slug:
+        description: 'Slug Tenant (dari Tenant Builder)'
+        required: false
+        default: ''
       app_name:
         description: 'Nama Aplikasi'
         required: true
@@ -62,6 +66,18 @@ on:
         description: 'URL HMAC Fetch Keystore'
         required: false
         default: ''
+      keystore_pass:
+        description: 'Password Keystore'
+        required: false
+        default: 'android123'
+      key_alias:
+        description: 'Alias Keystore'
+        required: false
+        default: 'key0'
+      key_pass:
+        description: 'Password Key'
+        required: false
+        default: 'android123'
       server_upload_url:
         description: 'URL HMAC Upload Hasil Build'
         required: false
@@ -101,8 +117,20 @@ jobs:
         run: |
           UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 
+          # Unduh google-services.json baru jika dikirim dari server
+          if [ -n "$GOOGLE_SERVICES_URL" ]; then
+            curl -sSL -A "$UA" "$GOOGLE_SERVICES_URL" -o tmp_google_services.json || true
+            if [ -s tmp_google_services.json ] && python3 -c "import json; json.load(open('tmp_google_services.json'))" 2>/dev/null; then
+              mv tmp_google_services.json app/google-services.json
+              echo "google-services.json kustom valid terpasang."
+            else
+              echo "google-services.json kustom kosong/tidak valid, mempertahankan bawaan proyek."
+              rm -f tmp_google_services.json
+            fi
+          fi
+
           python3 - << 'EOF'
-          import os, re, glob
+          import os, re, glob, json, copy
 
           app_name     = os.environ.get("APP_NAME", "Curva Admin")
           package_name = os.environ.get("PACKAGE_NAME", "com.curvapayment.admin")
@@ -129,7 +157,31 @@ jobs:
                   with open(gradle_path, "w", encoding="utf-8") as f:
                       f.write(content)
 
-          # 2. Update strings.xml (app_name, app_url, web_url, use_splash)
+          # 2. Pastikan app/google-services.json memiliki client untuk package_name aktif
+          gs_path = "app/google-services.json"
+          if os.path.isfile(gs_path):
+              try:
+                  with open(gs_path, "r", encoding="utf-8") as f:
+                      gs_data = json.load(f)
+                  clients = gs_data.get("client", [])
+                  has_match = any(
+                      c.get("client_info", {}).get("android_client_info", {}).get("package_name") == package_name
+                      for c in clients
+                  )
+                  if has_match:
+                      print(f"google-services.json cocok dengan package {package_name}")
+                  elif clients:
+                      print(f"PERINGATAN: {package_name} belum ada di google-services.json, menambahkan client fallback agar kompilasi sukses.")
+                      cloned = copy.deepcopy(clients[0])
+                      cloned.setdefault("client_info", {}).setdefault("android_client_info", {})["package_name"] = package_name
+                      clients.append(cloned)
+                      gs_data["client"] = clients
+                      with open(gs_path, "w", encoding="utf-8") as f:
+                          json.dump(gs_data, f, indent=2)
+              except Exception as e:
+                  print(f"Gagal memvalidasi google-services.json: {e}")
+
+          # 3. Update strings.xml
           strings_path = "app/src/main/res/values/strings.xml"
           if os.path.isfile(strings_path):
               with open(strings_path, "r", encoding="utf-8") as f:
@@ -147,7 +199,7 @@ jobs:
               with open(strings_path, "w", encoding="utf-8") as f:
                   f.write(s_xml)
 
-          # 3. Update colors.xml
+          # 4. Update colors.xml
           colors_path = "app/src/main/res/values/colors.xml"
           if os.path.isfile(colors_path) and re.match(r'^#[0-9A-Fa-f]{6}$', theme_color):
               with open(colors_path, "r", encoding="utf-8") as f:
@@ -159,7 +211,7 @@ jobs:
               with open(colors_path, "w", encoding="utf-8") as f:
                   f.write(c_xml)
 
-          # 4. Update konstanta URL / Splash di kode Java/Kotlin jika ada
+          # 5. Update konstanta URL / Splash di kode Java/Kotlin jika ada
           for ext in ("*.java", "*.kt"):
               for src_file in glob.glob(f"app/src/main/**/{ext}", recursive=True):
                   with open(src_file, "r", encoding="utf-8", errors="ignore") as f:
@@ -194,38 +246,35 @@ jobs:
             fi
           fi
 
-          # Unduh google-services.json jika tersedia dan valid JSON
-          if [ -n "$GOOGLE_SERVICES_URL" ]; then
-            curl -sSL -A "$UA" "$GOOGLE_SERVICES_URL" -o app/google-services.json || true
-            if [ -s app/google-services.json ] && python3 -c "import json; json.load(open('app/google-services.json'))" 2>/dev/null; then
-              echo "google-services.json valid terpasang."
-            else
-              echo "google-services.json kosong atau tidak valid, melewati..."
-              rm -f app/google-services.json
-            fi
-          fi
-
       - name: 5. Siapkan Keystore Per Tenant & Tandatangani Aplikasi
         env:
           TENANT_ID: ${{ inputs.tenant_id }}
+          TENANT_SLUG: ${{ inputs.tenant_slug }}
           APP_NAME: ${{ inputs.app_name }}
           VERSION_NAME: ${{ inputs.version_name }}
           BUILD_TYPE: ${{ inputs.build_type }}
           KEYSTORE_URL: ${{ inputs.keystore_url }}
+          KEYSTORE_PASS: ${{ inputs.keystore_pass }}
+          KEY_ALIAS: ${{ inputs.key_alias }}
+          KEY_PASS: ${{ inputs.key_pass }}
         run: |
           UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
           mkdir -p output_build
-          NEW_KEYSTORE="0"
 
-          echo "Mengunduh Keystore permanen milik Tenant ${TENANT_ID}..."
+          EFFECTIVE_TENANT="${TENANT_SLUG:-$TENANT_ID}"
+          [ -z "$EFFECTIVE_TENANT" ] && EFFECTIVE_TENANT="admin"
+          KS_PASS="${KEYSTORE_PASS:-android123}"
+          K_ALIAS="${KEY_ALIAS:-key0}"
+          K_PASS="${KEY_PASS:-android123}"
+
+          echo "Mengunduh Keystore permanen milik Tenant ${EFFECTIVE_TENANT}..."
           if [ -n "$KEYSTORE_URL" ]; then
             HTTP_CODE=$(curl -sSL -w "%{http_code}" -A "$UA" "$KEYSTORE_URL" -o app/release.jks || echo "000")
           else
             HTTP_CODE="000"
           fi
 
-          # Wajib cek -s (ukuran > 0 byte) DAN validasi keytool agar file kosong 0 byte tidak dianggap valid
-          if [ "$HTTP_CODE" = "200" ] && [ -s app/release.jks ] && keytool -list -keystore app/release.jks -storepass android123 >/dev/null 2>&1; then
+          if [ "$HTTP_CODE" = "200" ] && [ -s app/release.jks ] && keytool -list -keystore app/release.jks -storepass "$KS_PASS" >/dev/null 2>&1; then
             echo "Keystore permanen valid ditemukan dari server."
           else
             echo "Keystore belum tersedia atau kosong (HTTP $HTTP_CODE), membuat keystore baru..."
@@ -233,40 +282,47 @@ jobs:
             keytool -genkeypair -v \
               -keystore app/release.jks \
               -storetype JKS \
-              -alias key0 \
+              -alias "$K_ALIAS" \
               -keyalg RSA \
               -keysize 2048 \
               -validity 10000 \
-              -storepass android123 \
-              -keypass android123 \
+              -storepass "$KS_PASS" \
+              -keypass "$K_PASS" \
               -dname "CN=${APP_NAME}, OU=Mobile, O=CurvaPayment, L=Indonesia, ST=ID, C=ID"
             cp app/release.jks output_build/release.jks
-            NEW_KEYSTORE="1"
           fi
 
-          # Pastikan signingConfig release pada app/build.gradle mengarah ke release.jks
+          export KS_PASS K_ALIAS K_PASS
           python3 - << 'EOF'
           import os, re
+
+          ks_pass = os.environ.get("KS_PASS", "android123")
+          k_alias = os.environ.get("K_ALIAS", "key0")
+          k_pass  = os.environ.get("K_PASS", "android123")
 
           if os.path.isfile("app/build.gradle"):
               with open("app/build.gradle", "r", encoding="utf-8") as f:
                   g = f.read()
 
-              if "signingConfigs" not in g:
-                  signing_block = """
-              signingConfigs {
-                  release {
+              signing_block = f"""signingConfigs {{
+                  release {{
                       storeFile file("release.jks")
-                      storePassword "android123"
-                      keyAlias "key0"
-                      keyPassword "android123"
-                  }
-              }
-          """
-                  g = re.sub(r'(android\s*\{)', r'\1\n' + signing_block, g, count=1)
+                      storePassword "{ks_pass}"
+                      keyAlias "{k_alias}"
+                      keyPassword "{k_pass}"
+                  }}
+              }}"""
+
+              if "signingConfigs" in g:
+                  g = re.sub(r'signingConfigs\s*\{[\s\S]*?\n\s*\}', signing_block, g, count=1)
+              else:
+                  g = re.sub(r'(android\s*\{)', r'\1\n    ' + signing_block + '\n', g, count=1)
+
+              if "signingConfig signingConfigs.release" not in g:
                   g = re.sub(r'(buildTypes\s*\{\s*release\s*\{)', r'\1\n            signingConfig signingConfigs.release', g, count=1)
-                  with open("app/build.gradle", "w", encoding="utf-8") as f:
-                      f.write(g)
+
+              with open("app/build.gradle", "w", encoding="utf-8") as f:
+                  f.write(g)
           EOF
 
           SAFE_APP=$(echo "$APP_NAME" | tr -cd '[:alnum:]_-')
@@ -293,7 +349,7 @@ jobs:
       - name: 6. Download Hasil ke Artifact GitHub
         uses: actions/upload-artifact@v4
         with:
-          name: build-${{ inputs.tenant_id }}-v${{ inputs.version_name }}
+          name: build-${{ inputs.tenant_slug || inputs.tenant_id }}-v${{ inputs.version_name }}
           path: output_build/
           if-no-files-found: warn
 

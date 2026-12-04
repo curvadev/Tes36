@@ -83,6 +83,11 @@ on:
         required: false
         default: ''
 
+# Satu build per tenant/admin pada satu waktu (mencegah keystore ganda)
+concurrency:
+  group: build-${{ inputs.tenant_slug || inputs.tenant_id }}
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -190,11 +195,11 @@ jobs:
               safe_name = app_name.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
               safe_url  = app_url.replace("&", "&amp;")
 
-              s_xml = re.sub(r'(<string name="app_name">)[^<]*(</string>)', rf'\g<1>{safe_name}\g<2>', s_xml)
+              s_xml = re.sub(r'(<string name="app_name">)[^<]*(</string>)', lambda m: m.group(1) + safe_name + m.group(2), s_xml)
               for url_key in ["app_url", "web_url", "base_url", "main_url"]:
-                  s_xml = re.sub(rf'(<string name="{url_key}">)[^<]*(</string>)', rf'\g<1>{safe_url}\g<2>', s_xml)
+                  s_xml = re.sub(rf'(<string name="{url_key}">)[^<]*(</string>)', lambda m: m.group(1) + safe_url + m.group(2), s_xml)
               for splash_key in ["use_splash", "enable_splash"]:
-                  s_xml = re.sub(rf'(<string name="{splash_key}">)[^<]*(</string>)', rf'\g<1>{use_splash}\g<2>', s_xml)
+                  s_xml = re.sub(rf'(<string name="{splash_key}">)[^<]*(</string>)', lambda m: m.group(1) + use_splash + m.group(2), s_xml)
 
               with open(strings_path, "w", encoding="utf-8") as f:
                   f.write(s_xml)
@@ -218,7 +223,7 @@ jobs:
                       code = f.read()
                   orig = code
                   if app_url:
-                      code = re.sub(r'((?:APP_URL|WEB_URL|BASE_URL|MAIN_URL)\s*=\s*")[^"]*(")', rf'\g<1>{app_url}\g<2>', code)
+                      code = re.sub(r'((?:APP_URL|WEB_URL|BASE_URL|MAIN_URL)\s*=\s*")[^"]*(")', lambda m: m.group(1) + app_url + m.group(2), code)
                   code = re.sub(r'(USE_SPLASH\s*=\s*)(?:true|false)', rf'\g<1>{"true" if use_splash == "1" else "false"}', code)
                   if code != orig:
                       with open(src_file, "w", encoding="utf-8") as f:
@@ -246,7 +251,7 @@ jobs:
             fi
           fi
 
-      - name: 5. Siapkan Keystore Per Tenant & Tandatangani Aplikasi
+      - name: 2. Siapkan Keystore Per Tenant & Build Bertanda Tangan
         env:
           TENANT_ID: ${{ inputs.tenant_id }}
           TENANT_SLUG: ${{ inputs.tenant_slug }}
@@ -258,6 +263,7 @@ jobs:
           KEY_ALIAS: ${{ inputs.key_alias }}
           KEY_PASS: ${{ inputs.key_pass }}
         run: |
+          set -e
           UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
           mkdir -p output_build
 
@@ -267,17 +273,33 @@ jobs:
           K_ALIAS="${KEY_ALIAS:-key0}"
           K_PASS="${KEY_PASS:-android123}"
 
-          echo "Mengunduh Keystore permanen milik Tenant ${EFFECTIVE_TENANT}..."
-          if [ -n "$KEYSTORE_URL" ]; then
-            HTTP_CODE=$(curl -sSL -w "%{http_code}" -A "$UA" "$KEYSTORE_URL" -o app/release.jks || echo "000")
+          echo "::add-mask::$KS_PASS"
+          echo "::add-mask::$K_PASS"
+
+          NEED_NEW_KS=0
+          if [ -z "$KEYSTORE_URL" ]; then
+            echo "Tidak ada keystore_url: ${EFFECTIVE_TENANT} belum punya keystore, akan dibuat baru."
+            NEED_NEW_KS=1
           else
-            HTTP_CODE="000"
+            echo "Mengunduh keystore permanen milik ${EFFECTIVE_TENANT}..."
+            HTTP_CODE=$(curl -sSL -w "%{http_code}" -A "$UA" "$KEYSTORE_URL" -o app/release.jks || echo "000")
+            if [ "$HTTP_CODE" = "200" ] && [ -s app/release.jks ]; then
+              # Keystore sudah ada di server: WAJIB valid, jangan pernah dibuat ulang
+              if ! keytool -list -keystore app/release.jks -storepass "$KS_PASS" >/dev/null 2>&1; then
+                echo "ERROR: Keystore ada di server tapi password tidak cocok. Build dihentikan agar tanda tangan tidak berubah."
+                exit 1
+              fi
+              echo "Keystore permanen valid."
+            elif [ "$HTTP_CODE" = "404" ] || { [ "$HTTP_CODE" = "200" ] && [ ! -s app/release.jks ]; }; then
+              echo "Keystore belum ada di server (HTTP $HTTP_CODE), akan dibuat baru."
+              NEED_NEW_KS=1
+            else
+              echo "ERROR: Gagal mengambil keystore (HTTP $HTTP_CODE). Build dihentikan."
+              exit 1
+            fi
           fi
 
-          if [ "$HTTP_CODE" = "200" ] && [ -s app/release.jks ] && keytool -list -keystore app/release.jks -storepass "$KS_PASS" >/dev/null 2>&1; then
-            echo "Keystore permanen valid ditemukan dari server."
-          else
-            echo "Keystore belum tersedia atau kosong (HTTP $HTTP_CODE), membuat keystore baru..."
+          if [ "$NEED_NEW_KS" = "1" ]; then
             rm -f app/release.jks
             keytool -genkeypair -v \
               -keystore app/release.jks \
@@ -292,68 +314,41 @@ jobs:
             cp app/release.jks output_build/release.jks
           fi
 
-          export KS_PASS K_ALIAS K_PASS
-          python3 - << 'EOF'
-          import os, re
-
-          ks_pass = os.environ.get("KS_PASS", "android123")
-          k_alias = os.environ.get("K_ALIAS", "key0")
-          k_pass  = os.environ.get("K_PASS", "android123")
-
-          if os.path.isfile("app/build.gradle"):
-              with open("app/build.gradle", "r", encoding="utf-8") as f:
-                  g = f.read()
-
-              signing_block = f"""signingConfigs {{
-                  release {{
-                      storeFile file("release.jks")
-                      storePassword "{ks_pass}"
-                      keyAlias "{k_alias}"
-                      keyPassword "{k_pass}"
-                  }}
-              }}"""
-
-              if "signingConfigs" in g:
-                  g = re.sub(r'signingConfigs\s*\{[\s\S]*?\n\s*\}', signing_block, g, count=1)
-              else:
-                  g = re.sub(r'(android\s*\{)', r'\1\n    ' + signing_block + '\n', g, count=1)
-
-              if "signingConfig signingConfigs.release" not in g:
-                  g = re.sub(r'(buildTypes\s*\{\s*release\s*\{)', r'\1\n            signingConfig signingConfigs.release', g, count=1)
-
-              with open("app/build.gradle", "w", encoding="utf-8") as f:
-                  f.write(g)
-          EOF
+          KS_FILE="$PWD/app/release.jks"
+          SIGN_ARGS=(
+            "-Pandroid.injected.signing.store.file=$KS_FILE"
+            "-Pandroid.injected.signing.store.password=$KS_PASS"
+            "-Pandroid.injected.signing.key.alias=$K_ALIAS"
+            "-Pandroid.injected.signing.key.password=$K_PASS"
+          )
 
           SAFE_APP=$(echo "$APP_NAME" | tr -cd '[:alnum:]_-')
           [ -z "$SAFE_APP" ] && SAFE_APP="CurvaPayment"
 
           if [ "$BUILD_TYPE" = "apk" ] || [ "$BUILD_TYPE" = "both" ]; then
-            ./gradlew assembleRelease --no-daemon
+            ./gradlew assembleRelease "${SIGN_ARGS[@]}" --no-daemon
             APK_FOUND=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
-            if [ -n "$APK_FOUND" ]; then
-              cp "$APK_FOUND" "output_build/${SAFE_APP}-v${VERSION_NAME}.apk"
-            fi
+            if [ -z "$APK_FOUND" ]; then echo "ERROR: APK tidak ditemukan"; exit 1; fi
+            cp "$APK_FOUND" "output_build/${SAFE_APP}-v${VERSION_NAME}.apk"
           fi
 
           if [ "$BUILD_TYPE" = "aab" ] || [ "$BUILD_TYPE" = "both" ]; then
-            ./gradlew bundleRelease --no-daemon
+            ./gradlew bundleRelease "${SIGN_ARGS[@]}" --no-daemon
             AAB_FOUND=$(find app/build/outputs/bundle/release -name "*.aab" | head -n 1)
-            if [ -n "$AAB_FOUND" ]; then
-              cp "$AAB_FOUND" "output_build/${SAFE_APP}-v${VERSION_NAME}.aab"
-            fi
+            if [ -z "$AAB_FOUND" ]; then echo "ERROR: AAB tidak ditemukan"; exit 1; fi
+            cp "$AAB_FOUND" "output_build/${SAFE_APP}-v${VERSION_NAME}.aab"
           fi
 
           ls -lh output_build/
 
-      - name: 6. Download Hasil ke Artifact GitHub
+      - name: 3. Simpan Hasil ke Artifact GitHub
         uses: actions/upload-artifact@v4
         with:
           name: build-${{ inputs.tenant_slug || inputs.tenant_id }}-v${{ inputs.version_name }}
           path: output_build/
           if-no-files-found: warn
 
-      - name: 7. Kirim Hasil & Keystore Baru ke Server Admin Web
+      - name: 4. Kirim Keystore Baru & Hasil Build ke Server
         env:
           SERVER_UPLOAD_URL: ${{ inputs.server_upload_url }}
         run: |
@@ -363,15 +358,23 @@ jobs:
             exit 0
           fi
 
-          for f in output_build/*; do
-            if [ -s "$f" ]; then
-              echo "Mengunggah $(basename "$f") ke server..."
-              RESP=$(curl -sSL -w "\nHTTP_STATUS:%{http_code}" -A "$UA" -X POST -F "file=@$f" "$SERVER_UPLOAD_URL")
-              echo "$RESP"
-              STATUS=$(echo "$RESP" | grep "HTTP_STATUS:" | cut -d':' -f2)
-              if [ "$STATUS" != "200" ]; then
-                echo "Gagal mengunggah $(basename "$f") dengan status HTTP $STATUS"
-                exit 1
-              fi
+          upload_one() {
+            f="$1"
+            [ -s "$f" ] || return 0
+            echo "Mengunggah $(basename "$f") ke server..."
+            RESP=$(curl -sSL -w "\nHTTP_STATUS:%{http_code}" -A "$UA" -X POST -F "file=@$f" "$SERVER_UPLOAD_URL")
+            echo "$RESP"
+            STATUS=$(echo "$RESP" | grep "HTTP_STATUS:" | cut -d':' -f2)
+            if [ "$STATUS" != "200" ]; then
+              echo "Gagal mengunggah $(basename "$f") dengan status HTTP $STATUS"
+              exit 1
             fi
+          }
+
+          # Keystore baru WAJIB terkirim lebih dulu sebelum APK/AAB
+          upload_one "output_build/release.jks"
+
+          for f in output_build/*.apk output_build/*.aab; do
+            [ -e "$f" ] && upload_one "$f"
           done
+          exit 0

@@ -31,13 +31,11 @@ public class MyFirebaseMessagingService extends FirebaseMessagingService {
         String body = "";
         Map<String, String> dataPayload = null;
 
-        // Ambil notifikasi standar
         if (remoteMessage.getNotification() != null) {
             title = remoteMessage.getNotification().getTitle();
             body = remoteMessage.getNotification().getBody();
         }
 
-        // Ambil data payload dari PHP kita
         if (remoteMessage.getData().size() > 0) {
             dataPayload = remoteMessage.getData();
             if (title == null || title.isEmpty()) title = dataPayload.get("title");
@@ -54,9 +52,6 @@ public class MyFirebaseMessagingService extends FirebaseMessagingService {
         super.onNewToken(token);
     }
 
-    // ========================================================
-    // MESIN PENDOWNLOAD GAMBAR (Mengubah URL jadi Foto)
-    // ========================================================
     private Bitmap getBitmapFromUrl(String imageUrl) {
         try {
             URL url = new URL(imageUrl);
@@ -71,24 +66,31 @@ public class MyFirebaseMessagingService extends FirebaseMessagingService {
         }
     }
 
+    private int getNotificationIcon() {
+        int iconId = getResources().getIdentifier("ic_launcher", "mipmap", getPackageName());
+        if (iconId == 0) {
+            iconId = getResources().getIdentifier("ic_launcher", "drawable", getPackageName());
+        }
+        if (iconId == 0) {
+            iconId = android.R.drawable.ic_dialog_info;
+        }
+        return iconId;
+    }
+
     private void sendNotification(String title, String messageBody, Map<String, String> data) {
         Intent intent = new Intent(this, MainActivity.class);
         intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
 
         String imageUrl = "";
-
-        // Sisipkan seluruh data dari PHP ke dalam Intent
         if (data != null) {
             for (Map.Entry<String, String> entry : data.entrySet()) {
                 intent.putExtra(entry.getKey(), entry.getValue());
             }
-            // Tangkap link gambarnya!
             if (data.containsKey("image_url")) {
                 imageUrl = data.get("image_url");
             }
         }
 
-        // Jalankan mesin pendownload gambar jika URL tersedia
         Bitmap imageBitmap = null;
         if (imageUrl != null && !imageUrl.isEmpty()) {
             imageBitmap = getBitmapFromUrl(imageUrl);
@@ -100,26 +102,20 @@ public class MyFirebaseMessagingService extends FirebaseMessagingService {
         }
         PendingIntent pendingIntent = PendingIntent.getActivity(this, 0, intent, pendingFlags);
 
-        // ======================================================================
-        // PERBAIKAN: Gunakan ID baru dan bedakan antara User dan Admin
-        // Agar Android me-reset riwayat notifikasi dan memaksa pop-up melayang!
-        // ======================================================================
-        String channelId = getPackageName() + "_popup_v1"; 
-        
+        String channelId = getPackageName() + "_popup_v1";
         Uri defaultSoundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
         NotificationManager notificationManager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        int smallIcon = getNotificationIcon();
         Notification notification;
 
-        // [JALAN BERCABANG UNTUK HP LAMA DAN BARU]
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            // UNTUK HP BARU (ANDROID 8.0 KE ATAS)
             NotificationChannel channel = new NotificationChannel(channelId, "Notifikasi Transaksi", NotificationManager.IMPORTANCE_HIGH);
             channel.enableVibration(true);
             channel.setVibrationPattern(new long[]{0, 500, 200, 500});
             notificationManager.createNotificationChannel(channel);
 
             android.app.Notification.Builder builder = new android.app.Notification.Builder(this, channelId)
-                .setSmallIcon(getResources().getIdentifier("ic_launcher", "drawable", getPackageName()))
+                .setSmallIcon(smallIcon)
                 .setContentTitle(title)
                 .setContentText(messageBody)
                 .setAutoCancel(true)
@@ -134,12 +130,10 @@ public class MyFirebaseMessagingService extends FirebaseMessagingService {
                 builder.setStyle(new android.app.Notification.BigTextStyle()
                                  .bigText(messageBody));
             }
-
             notification = builder.build();
         } else {
-            // UNTUK HP LAMA (DI BAWAH ANDROID 8.0)
             NotificationCompat.Builder builder = new NotificationCompat.Builder(this, channelId)
-                .setSmallIcon(getResources().getIdentifier("ic_launcher", "drawable", getPackageName()))
+                .setSmallIcon(smallIcon)
                 .setContentTitle(title)
                 .setContentText(messageBody)
                 .setAutoCancel(true)
@@ -157,10 +151,11 @@ public class MyFirebaseMessagingService extends FirebaseMessagingService {
                 builder.setStyle(new NotificationCompat.BigTextStyle()
                                  .bigText(messageBody));
             }
-
             notification = builder.build();
         }
 
-        notificationManager.notify((int) System.currentTimeMillis(), notification);
+        if (notificationManager != null) {
+            notificationManager.notify((int) System.currentTimeMillis(), notification);
+        }
     }
 }

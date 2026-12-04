@@ -26,9 +26,47 @@
     },
     {
       "client_info": {
+        "mobilesdk_app_id": "1:367207430437:android:d241dc93ccf5cafff602cc",
+        "android_client_info": {
+          "package_name": "com.curvapayment.admin"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyChFPFQyYZXgZGc6Hja_R9p02wuSDecqys"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
         "mobilesdk_app_id": "1:367207430437:android:9e1cc9984460bd3bf602cc",
         "android_client_info": {
           "package_name": "com.curvapayment.id"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyChFPFQyYZXgZGc6Hja_R9p02wuSDecqys"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:367207430437:android:cf42ce96ef63ea2df602cc",
+        "android_client_info": {
+          "package_name": "id.curvaproject.admin"
         }
       },
       "oauth_client": [],

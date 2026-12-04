@@ -117,6 +117,9 @@ jobs:
         run: |
           UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 
+          # Hapus JAR support lama di app/libs agar tidak bentrok dengan AndroidX saat Jetifier berjalan
+          rm -f app/libs/android-support-*.jar app/libs/support-v4*.jar
+
           if [ -n "$GOOGLE_SERVICES_URL" ]; then
             curl -sSL -A "$UA" "$GOOGLE_SERVICES_URL" -o tmp_google_services.json || true
             if [ -s tmp_google_services.json ] && python3 -c "import json; json.load(open('tmp_google_services.json'))" 2>/dev/null; then
@@ -140,6 +143,21 @@ jobs:
           app_url      = os.environ.get("APP_URL", "")
           use_splash   = os.environ.get("USE_SPLASH", "1")
 
+          # 1. Pastikan gradle.properties mengaktifkan AndroidX & Jetifier
+          gp_path = "gradle.properties"
+          gp_text = ""
+          if os.path.isfile(gp_path):
+              with open(gp_path, "r", encoding="utf-8") as f:
+                  gp_text = f.read()
+          for prop in ["android.useAndroidX", "android.enableJetifier"]:
+              if re.search(rf'^\s*{re.escape(prop)}\s*=', gp_text, flags=re.M):
+                  gp_text = re.sub(rf'^\s*{re.escape(prop)}\s*=.*$', f'{prop}=true', gp_text, flags=re.M)
+              else:
+                  gp_text += f"\n{prop}=true\n"
+          with open(gp_path, "w", encoding="utf-8") as f:
+              f.write(gp_text.strip() + "\n")
+
+          # 2. Patch app/build.gradle (ID, SDK, MultiDex, Exclude Support Bentrok)
           for gradle_path in ["app/build.gradle", "app/build.gradle.kts"]:
               if os.path.isfile(gradle_path):
                   with open(gradle_path, "r", encoding="utf-8") as f:
@@ -151,9 +169,34 @@ jobs:
                   content = re.sub(r'(minSdk(?:Version)?\s*=?\s*)\d+', rf'\g<1>{min_sdk}', content)
                   content = re.sub(r'(targetSdk(?:Version)?\s*=?\s*)\d+', rf'\g<1>{target_sdk}', content)
 
+                  if "multiDexEnabled" not in content:
+                      if gradle_path.endswith(".kts"):
+                          content = re.sub(r'(targetSdk\s*=\s*\d+)', r'\1\n        multiDexEnabled = true', content, count=1)
+                      else:
+                          content = re.sub(r'(targetSdk(?:Version)?\s+\d+)', r'\1\n        multiDexEnabled true', content, count=1)
+
+                  if "CurvaAutoAndroidXPatch" not in content and not gradle_path.endswith(".kts"):
+                      content += """
+
+          // CurvaAutoAndroidXPatch: cegah duplikat class support vs androidx
+          configurations.all {
+              exclude group: 'com.android.support', module: 'support-v4'
+              exclude group: 'com.android.support', module: 'support-compat'
+              exclude group: 'com.android.support', module: 'support-core-ui'
+              exclude group: 'com.android.support', module: 'support-core-utils'
+              exclude group: 'com.android.support', module: 'support-fragment'
+              exclude group: 'com.android.support', module: 'support-media-compat'
+              exclude group: 'com.android.support', module: 'support-annotations'
+              exclude group: 'com.android.support', module: 'appcompat-v7'
+              exclude group: 'com.android.support', module: 'support-vector-drawable'
+              exclude group: 'com.android.support', module: 'animated-vector-drawable'
+          }
+          """
+
                   with open(gradle_path, "w", encoding="utf-8") as f:
                       f.write(content)
 
+          # 3. Sinkronkan package_name ke google-services.json
           gs_path = "app/google-services.json"
           if os.path.isfile(gs_path):
               try:
@@ -174,6 +217,7 @@ jobs:
               except Exception as e:
                   print(f"Warning google-services.json: {e}")
 
+          # 4. Update strings.xml & colors.xml
           strings_path = "app/src/main/res/values/strings.xml"
           if os.path.isfile(strings_path):
               with open(strings_path, "r", encoding="utf-8") as f:
@@ -202,6 +246,7 @@ jobs:
               with open(colors_path, "w", encoding="utf-8") as f:
                   f.write(c_xml)
 
+          # 5. Injeksi URL, warna tema & splash ke MainActivity.java
           for ext in ("*.java", "*.kt"):
               for src_file in glob.glob(f"app/src/main/**/{ext}", recursive=True):
                   with open(src_file, "r", encoding="utf-8", errors="ignore") as f:
@@ -219,6 +264,7 @@ jobs:
                           f.write(code)
           EOF
 
+          # 6. Pasang Icon Kustom (konversi ke PNG valid & hapus adaptive icon bawaan)
           if [ -n "$LOGO_URL" ]; then
             curl -fsSL -A "$UA" "$LOGO_URL" -o raw_logo || true
             if [ -s raw_logo ]; then
@@ -238,11 +284,12 @@ jobs:
                   cp custom_logo.png "$dir/ic_launcher.png"
                   cp custom_logo.png "$dir/ic_launcher_round.png"
                 done
-                echo "Icon aplikasi kustom berhasil terpasang di semua folder mipmap & drawable."
+                echo "Icon aplikasi kustom berhasil terpasang."
               fi
             fi
           fi
 
+          # 7. Pasang Splash Kustom
           if [ -n "$SPLASH_URL" ]; then
             curl -fsSL -A "$UA" "$SPLASH_URL" -o raw_splash || true
             if [ -s raw_splash ]; then
@@ -346,7 +393,7 @@ jobs:
           [ -z "$SAFE_APP" ] && SAFE_APP="CurvaPayment"
 
           if [ "$BUILD_TYPE" = "apk" ] || [ "$BUILD_TYPE" = "both" ]; then
-            ./gradlew assembleRelease --no-daemon
+            ./gradlew assembleRelease --no-daemon --stacktrace
             APK_FOUND=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
             if [ -n "$APK_FOUND" ]; then
               cp "$APK_FOUND" "output_build/${SAFE_APP}-v${VERSION_NAME}.apk"
@@ -354,7 +401,7 @@ jobs:
           fi
 
           if [ "$BUILD_TYPE" = "aab" ] || [ "$BUILD_TYPE" = "both" ]; then
-            ./gradlew bundleRelease --no-daemon
+            ./gradlew bundleRelease --no-daemon --stacktrace
             AAB_FOUND=$(find app/build/outputs/bundle/release -name "*.aab" | head -n 1)
             if [ -n "$AAB_FOUND" ]; then
               cp "$AAB_FOUND" "output_build/${SAFE_APP}-v${VERSION_NAME}.aab"

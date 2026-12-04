@@ -1026,8 +1026,8 @@ public class MainActivity extends Activity {
         settings.setSavePassword(false);
         webView.clearFormData();
 
-        settings.setAppCacheEnabled(true);
-        settings.setAppCachePath(getApplicationContext().getCacheDir().getAbsolutePath());
+        // setAppCacheEnabled() & setAppCachePath() sudah dihapus dari Android SDK baru
+        // (AppCache WebView tidak lagi didukung), jadi dua baris itu dibuang.
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
         settings.setLoadsImagesAutomatically(true);
         settings.setBlockNetworkImage(false);

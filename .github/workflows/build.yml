@@ -143,7 +143,7 @@ jobs:
           app_url      = os.environ.get("APP_URL", "")
           use_splash   = os.environ.get("USE_SPLASH", "1")
 
-          # 1. Atur gradle.properties: naikkan Java Heap ke 4GB + aktifkan AndroidX & Jetifier
+          # 1. Atur gradle.properties: Java Heap 4GB + AndroidX & Jetifier
           gp_path = "gradle.properties"
           gp_text = ""
           if os.path.isfile(gp_path):
@@ -271,47 +271,108 @@ jobs:
                           f.write(code)
           EOF
 
-          # 6. Pasang Icon Kustom (konversi ke PNG valid & hapus adaptive icon bawaan)
+          # 6. Pasang Icon Kustom (normalisasi ke PNG32 bersih & resize sesuai dpi agar lolos AAPT2)
           if [ -n "$LOGO_URL" ]; then
             curl -fsSL -A "$UA" "$LOGO_URL" -o raw_logo || true
             if [ -s raw_logo ]; then
-              python3 - << 'EOF' || cp raw_logo custom_logo.png
-          from PIL import Image
-          im = Image.open("raw_logo").convert("RGBA")
-          im.save("custom_logo.png", "PNG")
-          EOF
+              if command -v convert >/dev/null 2>&1; then
+                convert "raw_logo[0]" -auto-orient -strip -resize 192x192! PNG32:custom_logo.png || true
+              fi
+              if [ ! -s custom_logo.png ]; then
+                pip install -q pillow && python3 -c 'from PIL import Image; Image.open("raw_logo").convert("RGBA").resize((192, 192)).save("custom_logo.png", "PNG")' || true
+              fi
+
               if [ -s custom_logo.png ] && file custom_logo.png | grep -qi "PNG image"; then
                 rm -rf app/src/main/res/mipmap-anydpi*
                 mkdir -p app/src/main/res/drawable
                 rm -f app/src/main/res/drawable/ic_launcher.xml app/src/main/res/drawable/ic_launcher.webp
                 cp custom_logo.png app/src/main/res/drawable/ic_launcher.png
-                for dir in app/src/main/res/mipmap-mdpi app/src/main/res/mipmap-hdpi app/src/main/res/mipmap-xhdpi app/src/main/res/mipmap-xxhdpi app/src/main/res/mipmap-xxxhdpi; do
+
+                for item in "mipmap-mdpi:48" "mipmap-hdpi:72" "mipmap-xhdpi:96" "mipmap-xxhdpi:144" "mipmap-xxxhdpi:192"; do
+                  dir="app/src/main/res/${item%%:*}"
+                  sz="${item##*:}"
                   mkdir -p "$dir"
                   rm -f "$dir/ic_launcher.xml" "$dir/ic_launcher_round.xml" "$dir/ic_launcher.webp" "$dir/ic_launcher_round.webp"
-                  cp custom_logo.png "$dir/ic_launcher.png"
-                  cp custom_logo.png "$dir/ic_launcher_round.png"
+                  if command -v convert >/dev/null 2>&1; then
+                    convert custom_logo.png -resize "${sz}x${sz}!" PNG32:"$dir/ic_launcher.png"
+                  else
+                    cp custom_logo.png "$dir/ic_launcher.png"
+                  fi
+                  cp "$dir/ic_launcher.png" "$dir/ic_launcher_round.png"
                 done
-                echo "Icon aplikasi kustom berhasil terpasang."
+                echo "Icon aplikasi kustom berhasil dinormalisasi & dipasang."
+              else
+                echo "Peringatan: File logo tidak valid, beralih ke icon bawaan."
               fi
             fi
           fi
 
-          # 7. Pasang Splash Kustom
+          # Fallback: jika tidak upload logo baru atau URL logo gagal, salin icon bawaan ke seluruh folder mipmap
+          if [ ! -f app/src/main/res/mipmap-xxxhdpi/ic_launcher.png ]; then
+            BASE_ICON=$(find app/src/main/res/drawable* app/src/main/res/mipmap* -maxdepth 2 \( -name "ic_launcher.png" -o -name "ic_launcher.webp" -o -name "ic_launcher.jpg" \) 2>/dev/null | head -n 1)
+            if [ -n "$BASE_ICON" ] && [ -s "$BASE_ICON" ]; then
+              rm -rf app/src/main/res/mipmap-anydpi*
+              mkdir -p app/src/main/res/drawable
+              if command -v convert >/dev/null 2>&1; then
+                convert "${BASE_ICON}[0]" -strip -resize 192x192! PNG32:fallback_icon.png || cp "$BASE_ICON" fallback_icon.png
+              else
+                cp "$BASE_ICON" fallback_icon.png
+              fi
+              cp fallback_icon.png app/src/main/res/drawable/ic_launcher.png
+              for item in "mipmap-mdpi:48" "mipmap-hdpi:72" "mipmap-xhdpi:96" "mipmap-xxhdpi:144" "mipmap-xxxhdpi:192"; do
+                dir="app/src/main/res/${item%%:*}"
+                sz="${item##*:}"
+                mkdir -p "$dir"
+                rm -f "$dir/ic_launcher.xml" "$dir/ic_launcher_round.xml" "$dir/ic_launcher.webp" "$dir/ic_launcher_round.webp"
+                if command -v convert >/dev/null 2>&1; then
+                  convert fallback_icon.png -resize "${sz}x${sz}!" PNG32:"$dir/ic_launcher.png"
+                else
+                  cp fallback_icon.png "$dir/ic_launcher.png"
+                fi
+                cp "$dir/ic_launcher.png" "$dir/ic_launcher_round.png"
+              done
+              echo "Icon bawaan berhasil disalin ke semua folder mipmap."
+            else
+              # Pengaman terakhir jika project tidak memiliki file ic_launcher sama sekali
+              rm -rf app/src/main/res/mipmap-anydpi*
+              mkdir -p app/src/main/res/drawable
+              SAFE_COLOR="${THEME_COLOR:-#1791f4}"
+              [[ ! "$SAFE_COLOR" =~ ^#[0-9A-Fa-f]{6}$ ]] && SAFE_COLOR="#1791f4"
+              if command -v convert >/dev/null 2>&1; then
+                convert -size 192x192 "xc:${SAFE_COLOR}" PNG32:fallback_icon.png
+              else
+                python3 -c 'import zlib, struct; w=h=192; raw=b"".join(b"\x00"+b"\x17\x91\xf4\xff"*w for _ in range(h)); ihdr=struct.pack(">IIBBBBB",w,h,8,6,0,0,0); chunk=lambda t,d: struct.pack(">I",len(d))+t+d+struct.pack(">I",zlib.crc32(t+d)&0xffffffff); open("fallback_icon.png","wb").write(b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",ihdr)+chunk(b"IDAT",zlib.compress(raw))+chunk(b"IEND",b""))'
+              fi
+              cp fallback_icon.png app/src/main/res/drawable/ic_launcher.png
+              for dir in app/src/main/res/mipmap-mdpi app/src/main/res/mipmap-hdpi app/src/main/res/mipmap-xhdpi app/src/main/res/mipmap-xxhdpi app/src/main/res/mipmap-xxxhdpi; do
+                mkdir -p "$dir"
+                cp fallback_icon.png "$dir/ic_launcher.png"
+                cp fallback_icon.png "$dir/ic_launcher_round.png"
+              done
+              echo "Icon cadangan otomatis berhasil dibuat."
+            fi
+          fi
+
+          # 7. Pasang Splash Kustom (normalisasi ke PNG32 bersih agar lolos AAPT2)
           if [ -n "$SPLASH_URL" ]; then
             curl -fsSL -A "$UA" "$SPLASH_URL" -o raw_splash || true
             if [ -s raw_splash ]; then
-              python3 - << 'EOF' || cp raw_splash custom_splash.png
-          from PIL import Image
-          im = Image.open("raw_splash").convert("RGBA")
-          im.save("custom_splash.png", "PNG")
-          EOF
+              if command -v convert >/dev/null 2>&1; then
+                convert "raw_splash[0]" -auto-orient -strip -resize "1080x1920>" PNG32:custom_splash.png || true
+              fi
+              if [ ! -s custom_splash.png ]; then
+                pip install -q pillow && python3 -c 'from PIL import Image; Image.open("raw_splash").convert("RGBA").save("custom_splash.png", "PNG")' || true
+              fi
+
               if [ -s custom_splash.png ] && file custom_splash.png | grep -qi "PNG image"; then
                 mkdir -p app/src/main/res/drawable
                 rm -f app/src/main/res/drawable/splash_logo.xml app/src/main/res/drawable/splash_logo.webp
                 cp custom_splash.png app/src/main/res/drawable/splash_logo.png
                 cp custom_splash.png app/src/main/res/drawable/splash.png
                 cp custom_splash.png app/src/main/res/drawable/logo_splash.png
-                echo "Splash screen kustom berhasil terpasang."
+                echo "Splash screen kustom berhasil dinormalisasi & dipasang."
+              else
+                echo "Peringatan: File splash tidak valid, tetap menggunakan splash default."
               fi
             fi
           fi

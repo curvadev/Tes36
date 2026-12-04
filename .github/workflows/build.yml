@@ -143,17 +143,24 @@ jobs:
           app_url      = os.environ.get("APP_URL", "")
           use_splash   = os.environ.get("USE_SPLASH", "1")
 
-          # 1. Pastikan gradle.properties mengaktifkan AndroidX & Jetifier
+          # 1. Atur gradle.properties: naikkan Java Heap ke 4GB + aktifkan AndroidX & Jetifier
           gp_path = "gradle.properties"
           gp_text = ""
           if os.path.isfile(gp_path):
               with open(gp_path, "r", encoding="utf-8") as f:
                   gp_text = f.read()
-          for prop in ["android.useAndroidX", "android.enableJetifier"]:
+
+          props = {
+              "org.gradle.jvmargs": "-Xmx4096m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8",
+              "org.gradle.workers.max": "2",
+              "android.useAndroidX": "true",
+              "android.enableJetifier": "true",
+          }
+          for prop, val in props.items():
               if re.search(rf'^\s*{re.escape(prop)}\s*=', gp_text, flags=re.M):
-                  gp_text = re.sub(rf'^\s*{re.escape(prop)}\s*=.*$', f'{prop}=true', gp_text, flags=re.M)
+                  gp_text = re.sub(rf'^\s*{re.escape(prop)}\s*=.*$', f'{prop}={val}', gp_text, flags=re.M)
               else:
-                  gp_text += f"\n{prop}=true\n"
+                  gp_text += f"\n{prop}={val}\n"
           with open(gp_path, "w", encoding="utf-8") as f:
               f.write(gp_text.strip() + "\n")
 
@@ -320,6 +327,7 @@ jobs:
           KEYSTORE_PASS: ${{ inputs.keystore_pass }}
           KEY_ALIAS: ${{ inputs.key_alias }}
           KEY_PASS: ${{ inputs.key_pass }}
+          GRADLE_OPTS: "-Xmx4096m -XX:MaxMetaspaceSize=1024m -Dorg.gradle.daemon=false"
         run: |
           UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
           mkdir -p output_build
@@ -393,7 +401,7 @@ jobs:
           [ -z "$SAFE_APP" ] && SAFE_APP="CurvaPayment"
 
           if [ "$BUILD_TYPE" = "apk" ] || [ "$BUILD_TYPE" = "both" ]; then
-            ./gradlew assembleRelease --no-daemon --stacktrace
+            ./gradlew assembleRelease --no-daemon --max-workers=2 --stacktrace
             APK_FOUND=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
             if [ -n "$APK_FOUND" ]; then
               cp "$APK_FOUND" "output_build/${SAFE_APP}-v${VERSION_NAME}.apk"
@@ -401,7 +409,7 @@ jobs:
           fi
 
           if [ "$BUILD_TYPE" = "aab" ] || [ "$BUILD_TYPE" = "both" ]; then
-            ./gradlew bundleRelease --no-daemon --stacktrace
+            ./gradlew bundleRelease --no-daemon --max-workers=2 --stacktrace
             AAB_FOUND=$(find app/build/outputs/bundle/release -name "*.aab" | head -n 1)
             if [ -n "$AAB_FOUND" ]; then
               cp "$AAB_FOUND" "output_build/${SAFE_APP}-v${VERSION_NAME}.aab"

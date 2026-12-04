@@ -113,8 +113,8 @@ public class MainActivity extends Activity {
     // =======================================================
     // TARGET GITHUB ACTIONS (JANGAN UBAH BARIS INI MANUAL)
     // =======================================================
-    private String APP_URL = "https://curva.web.id/ppob/"; 
-    public int SPLASH_TIME = 1000; // [DIUBAH] waktu tampil minimal (ms), sebelumnya 3000
+    private String APP_URL = "https://curva.web.id/ppob/";
+    public int SPLASH_TIME = 1000;
     // =======================================================
 
     @TargetApi(Build.VERSION_CODES.O)
@@ -240,6 +240,9 @@ public class MainActivity extends Activity {
         if (savedTheme != null && savedTheme.matches("^#[0-9a-fA-F]{6}$")) {
             activeThemeColor = savedTheme;
         }
+        if (activeThemeColor == null || !activeThemeColor.matches("^#[0-9a-fA-F]{6}$")) {
+            activeThemeColor = "#1791f4";
+        }
 
         try {
             if (getPackageName().toLowerCase().contains("admin")) {
@@ -247,7 +250,7 @@ public class MainActivity extends Activity {
             } else {
                 FirebaseMessaging.getInstance().subscribeToTopic("all_users");
             }
-        } catch (Exception e) {}
+        } catch (Throwable t) {}
 
         setSystemBarColors();
 
@@ -312,7 +315,13 @@ public class MainActivity extends Activity {
         splash.setFocusable(true);
 
         ImageView bgImage = new ImageView(this);
-        bgImage.setImageResource(getResources().getIdentifier("splash_logo", "drawable", getPackageName()));
+        int splashResId = getResources().getIdentifier("splash_logo", "drawable", getPackageName());
+        if (splashResId == 0) {
+            splashResId = getResources().getIdentifier("splash", "drawable", getPackageName());
+        }
+        if (splashResId != 0) {
+            bgImage.setImageResource(splashResId);
+        }
         bgImage.setScaleType(ImageView.ScaleType.CENTER_CROP);
         splash.addView(bgImage, new RelativeLayout.LayoutParams(
                 RelativeLayout.LayoutParams.MATCH_PARENT,
@@ -383,6 +392,7 @@ public class MainActivity extends Activity {
             splash.setVisibility(View.GONE);
             splashHidden = true;
             isAppUnlocked = true;
+            lockPassed = true;
             checkNotificationPermission();
 
             if (!getPackageName().toLowerCase().contains("admin")) {
@@ -553,8 +563,9 @@ public class MainActivity extends Activity {
 
                     if (conn.getResponseCode() == 200) {
                         BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream()));
-                        final String serverVersion = br.readLine().trim();
+                        String rawLine = br.readLine();
                         br.close();
+                        final String serverVersion = rawLine != null ? rawLine.trim() : "";
 
                         final String localVersion = getSharedPreferences("CurvaPrefs", MODE_PRIVATE).getString("native_cache_version", "");
 
@@ -562,10 +573,12 @@ public class MainActivity extends Activity {
                             runOnUiThread(new Runnable() {
                                 @Override
                                 public void run() {
-                                    webView.clearCache(true);
-                                    webView.evaluateJavascript("localStorage.clear(); sessionStorage.clear();", null);
-                                    getSharedPreferences("CurvaPrefs", MODE_PRIVATE).edit().putString("native_cache_version", serverVersion).apply();
-                                    webView.reload();
+                                    if (webView != null) {
+                                        webView.clearCache(true);
+                                        webView.evaluateJavascript("localStorage.clear(); sessionStorage.clear();", null);
+                                        getSharedPreferences("CurvaPrefs", MODE_PRIVATE).edit().putString("native_cache_version", serverVersion).apply();
+                                        webView.reload();
+                                    }
                                 }
                             });
                         }
@@ -1709,12 +1722,13 @@ public class MainActivity extends Activity {
                     sendFcmTokenToWeb();
                 }
             });
-        } catch (Exception e) {
+        } catch (Throwable t) {
             fcmToken = "";
         }
     }
 
     public void sendFcmTokenToWeb() {
+        if (webView == null) return;
         if (fcmToken == null || fcmToken.equals("")) { loadFcmToken(); }
         if (fcmToken == null || fcmToken.equals("")) { return; }
 
@@ -1726,7 +1740,9 @@ public class MainActivity extends Activity {
             webView.post(new Runnable() {
                 @Override
                 public void run() {
-                    webView.evaluateJavascript(js, null);
+                    if (webView != null) {
+                        webView.evaluateJavascript(js, null);
+                    }
                 }
             });
         } catch (Exception e) {

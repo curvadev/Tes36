@@ -209,28 +209,56 @@ jobs:
                   orig = code
                   if app_url:
                       code = re.sub(r'((?:APP_URL|WEB_URL|BASE_URL|MAIN_URL)\s*=\s*")[^"]*(")', rf'\g<1>{app_url}\g<2>', code)
+                  if re.match(r'^#[0-9A-Fa-f]{6}$', theme_color):
+                      code = re.sub(r'(activeThemeColor\s*=\s*")#[0-9A-Fa-f]{6}(")', rf'\g<1>{theme_color}\g<2>', code)
                   code = re.sub(r'(USE_SPLASH\s*=\s*)(?:true|false)', rf'\g<1>{"true" if use_splash == "1" else "false"}', code)
+                  if use_splash == "0":
+                      code = re.sub(r'(SPLASH_TIME\s*=\s*)\d+', r'\g<1>0', code)
                   if code != orig:
                       with open(src_file, "w", encoding="utf-8") as f:
                           f.write(code)
           EOF
 
           if [ -n "$LOGO_URL" ]; then
-            curl -sSL -A "$UA" "$LOGO_URL" -o custom_logo.png || true
-            if [ -s custom_logo.png ]; then
-              rm -rf app/src/main/res/mipmap-anydpi-v26
-              for dir in app/src/main/res/mipmap-*; do
-                [ -d "$dir" ] && cp custom_logo.png "$dir/ic_launcher.png" && cp custom_logo.png "$dir/ic_launcher_round.png"
-              done
+            curl -fsSL -A "$UA" "$LOGO_URL" -o raw_logo || true
+            if [ -s raw_logo ]; then
+              python3 - << 'EOF' || cp raw_logo custom_logo.png
+          from PIL import Image
+          im = Image.open("raw_logo").convert("RGBA")
+          im.save("custom_logo.png", "PNG")
+          EOF
+              if [ -s custom_logo.png ] && file custom_logo.png | grep -qi "PNG image"; then
+                rm -rf app/src/main/res/mipmap-anydpi*
+                mkdir -p app/src/main/res/drawable
+                rm -f app/src/main/res/drawable/ic_launcher.xml app/src/main/res/drawable/ic_launcher.webp
+                cp custom_logo.png app/src/main/res/drawable/ic_launcher.png
+                for dir in app/src/main/res/mipmap-mdpi app/src/main/res/mipmap-hdpi app/src/main/res/mipmap-xhdpi app/src/main/res/mipmap-xxhdpi app/src/main/res/mipmap-xxxhdpi; do
+                  mkdir -p "$dir"
+                  rm -f "$dir/ic_launcher.xml" "$dir/ic_launcher_round.xml" "$dir/ic_launcher.webp" "$dir/ic_launcher_round.webp"
+                  cp custom_logo.png "$dir/ic_launcher.png"
+                  cp custom_logo.png "$dir/ic_launcher_round.png"
+                done
+                echo "Icon aplikasi kustom berhasil terpasang di semua folder mipmap & drawable."
+              fi
             fi
           fi
 
           if [ -n "$SPLASH_URL" ]; then
-            curl -sSL -A "$UA" "$SPLASH_URL" -o custom_splash.png || true
-            if [ -s custom_splash.png ]; then
-              mkdir -p app/src/main/res/drawable
-              cp custom_splash.png app/src/main/res/drawable/splash.png
-              cp custom_splash.png app/src/main/res/drawable/logo_splash.png
+            curl -fsSL -A "$UA" "$SPLASH_URL" -o raw_splash || true
+            if [ -s raw_splash ]; then
+              python3 - << 'EOF' || cp raw_splash custom_splash.png
+          from PIL import Image
+          im = Image.open("raw_splash").convert("RGBA")
+          im.save("custom_splash.png", "PNG")
+          EOF
+              if [ -s custom_splash.png ] && file custom_splash.png | grep -qi "PNG image"; then
+                mkdir -p app/src/main/res/drawable
+                rm -f app/src/main/res/drawable/splash_logo.xml app/src/main/res/drawable/splash_logo.webp
+                cp custom_splash.png app/src/main/res/drawable/splash_logo.png
+                cp custom_splash.png app/src/main/res/drawable/splash.png
+                cp custom_splash.png app/src/main/res/drawable/logo_splash.png
+                echo "Splash screen kustom berhasil terpasang."
+              fi
             fi
           fi
 

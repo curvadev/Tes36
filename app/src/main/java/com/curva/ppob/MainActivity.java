@@ -246,7 +246,17 @@ public class MainActivity extends Activity {
 
         try {
             if (getPackageName().toLowerCase().contains("admin")) {
-                FirebaseMessaging.getInstance().subscribeToTopic("admin_notif");
+                // Jangan auto-subscribe topik admin saat belum login; bersihkan jika status logout
+                boolean isAdminLoggedIn = getSharedPreferences("CurvaPrefs", MODE_PRIVATE)
+                        .getBoolean("is_admin_logged_in", false);
+                if (!isAdminLoggedIn) {
+                    FirebaseMessaging.getInstance().unsubscribeFromTopic("admin_notif");
+                    String savedTid = getSharedPreferences("CurvaPrefs", MODE_PRIVATE)
+                            .getString("admin_tenant_id", "");
+                    if (savedTid != null && !savedTid.isEmpty()) {
+                        FirebaseMessaging.getInstance().unsubscribeFromTopic("admin_notif_tenant_" + savedTid);
+                    }
+                }
             } else {
                 FirebaseMessaging.getInstance().subscribeToTopic("all_users");
             }
@@ -888,6 +898,8 @@ public class MainActivity extends Activity {
                 "saveImage: function(base64, filename) { prompt('AndroidBridge:saveImage', base64 + '|||SPLIT|||' + filename); }," +
                 "openApp: function(url) { prompt('AndroidBridge:openApp', url); }," +
                 "updateFCMToken: function() { prompt('AndroidBridge:updateFCMToken', ''); }," +
+                "onAdminLogin: function(tenantId) { prompt('AndroidBridge:onAdminLogin', tenantId || '1'); }," +
+                "onAdminLogout: function() { prompt('AndroidBridge:onAdminLogout', ''); }," +
                 "setAppLock: function(status) { prompt('AndroidBridge:setAppLock', status); }," +
                 "setThemeColor: function(hex) { prompt('AndroidBridge:setThemeColor', hex); }," +
                 "getPrinters: function() { return prompt('AndroidBridge:getPrinters', ''); }," +
@@ -896,6 +908,47 @@ public class MainActivity extends Activity {
                 "saveFile: function(base64, filename, mime) { return prompt('AndroidBridge:saveFile', base64 + '|||SPLIT|||' + (filename || 'File.pdf') + '|||SPLIT|||' + (mime || 'application/pdf')); }" +
                 "}; } })()";
         webView.evaluateJavascript(js, null);
+    }
+
+    private void handleAdminLogin(String tenantId) {
+        final String cleanTid = (tenantId == null || tenantId.trim().isEmpty()) ? "1" : tenantId.trim();
+        getSharedPreferences("CurvaPrefs", MODE_PRIVATE).edit()
+                .putBoolean("is_admin_logged_in", true)
+                .putString("admin_tenant_id", cleanTid)
+                .apply();
+        try {
+            if ("1".equals(cleanTid)) {
+                FirebaseMessaging.getInstance().subscribeToTopic("admin_notif");
+            } else {
+                FirebaseMessaging.getInstance().unsubscribeFromTopic("admin_notif");
+                FirebaseMessaging.getInstance().subscribeToTopic("admin_notif_tenant_" + cleanTid);
+            }
+            FirebaseMessaging.getInstance().getToken().addOnCompleteListener(new com.google.android.gms.tasks.OnCompleteListener<String>() {
+                @Override
+                public void onComplete(com.google.android.gms.tasks.Task<String> task) {
+                    if (task.isSuccessful() && task.getResult() != null) {
+                        fcmToken = task.getResult();
+                        sendFcmTokenToWeb();
+                    }
+                }
+            });
+        } catch (Throwable t) {}
+    }
+
+    private void handleAdminLogout() {
+        String oldTid = getSharedPreferences("CurvaPrefs", MODE_PRIVATE).getString("admin_tenant_id", "1");
+        getSharedPreferences("CurvaPrefs", MODE_PRIVATE).edit()
+                .putBoolean("is_admin_logged_in", false)
+                .remove("admin_tenant_id")
+                .apply();
+        fcmToken = "";
+        try {
+            FirebaseMessaging.getInstance().unsubscribeFromTopic("admin_notif");
+            if (oldTid != null && !oldTid.isEmpty()) {
+                FirebaseMessaging.getInstance().unsubscribeFromTopic("admin_notif_tenant_" + oldTid);
+            }
+            FirebaseMessaging.getInstance().deleteToken();
+        } catch (Throwable t) {}
     }
 
     private boolean handleAndroidBridge(String message, String defaultValue, JsPromptResult result) {
@@ -937,6 +990,14 @@ public class MainActivity extends Activity {
                     }
                 });
                 result.confirm("");
+                return true;
+            } else if (action.equals("onAdminLogin")) {
+                handleAdminLogin(defaultValue);
+                result.confirm("OK");
+                return true;
+            } else if (action.equals("onAdminLogout")) {
+                handleAdminLogout();
+                result.confirm("OK");
                 return true;
             } else if (action.equals("setAppLock")) {
                 getSharedPreferences("CurvaPrefs", MODE_PRIVATE).edit().putBoolean("is_app_lock_enabled", defaultValue.equals("true")).apply();
@@ -1729,8 +1790,17 @@ public class MainActivity extends Activity {
 
     public void sendFcmTokenToWeb() {
         if (webView == null) return;
-        if (fcmToken == null || fcmToken.equals("")) { loadFcmToken(); }
-        if (fcmToken == null || fcmToken.equals("")) { return; }
+
+        // Jangan daftarkan token ke server saat aplikasi admin dalam kondisi logout
+        if (getPackageName().toLowerCase().contains("admin")) {
+            boolean isAdminLoggedIn = getSharedPreferences("CurvaPrefs", MODE_PRIVATE)
+                    .getBoolean("is_admin_logged_in", false);
+            if (!isAdminLoggedIn) {
+                return;
+            }
+        }
+
+        if (fcmToken == null || fcmToken.equals("")) { loadFcmToken(); return; }
 
         try {
             String token = java.net.URLEncoder.encode(fcmToken, "UTF-8");

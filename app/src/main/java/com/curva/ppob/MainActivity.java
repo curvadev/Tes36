@@ -186,6 +186,18 @@ public class MainActivity extends Activity {
         }
     }
 
+    private String getTenantSlugFromAppUrl() {
+        try {
+            if (APP_URL != null && !APP_URL.trim().isEmpty()) {
+                String appParam = Uri.parse(APP_URL.trim()).getQueryParameter("app");
+                if (appParam != null && !appParam.trim().isEmpty()) {
+                    return appParam.trim();
+                }
+            }
+        } catch (Exception e) {}
+        return "";
+    }
+
     private class ModernSpinner extends View {
         private static final int DOT_COUNT = 8;
         private static final long CYCLE_MS = 900L;
@@ -246,7 +258,6 @@ public class MainActivity extends Activity {
 
         try {
             if (getPackageName().toLowerCase().contains("admin")) {
-                // Jangan auto-subscribe topik admin saat belum login; bersihkan jika status logout
                 boolean isAdminLoggedIn = getSharedPreferences("CurvaPrefs", MODE_PRIVATE)
                         .getBoolean("is_admin_logged_in", false);
                 if (!isAdminLoggedIn) {
@@ -259,6 +270,11 @@ public class MainActivity extends Activity {
                 }
             } else {
                 FirebaseMessaging.getInstance().subscribeToTopic("all_users");
+                String tenantSlug = getTenantSlugFromAppUrl();
+                if (!tenantSlug.isEmpty()) {
+                    String safeTopicSlug = tenantSlug.replaceAll("[^a-zA-Z0-9_-]", "_");
+                    FirebaseMessaging.getInstance().subscribeToTopic("tenant_" + safeTopicSlug);
+                }
             }
         } catch (Throwable t) {}
 
@@ -688,13 +704,19 @@ public class MainActivity extends Activity {
 
     private boolean isVersionOlder(String currentVersion, String serverVersion) {
         if (currentVersion == null || serverVersion == null) return false;
-        String[] currentParts = currentVersion.split("\\.");
-        String[] serverParts = serverVersion.split("\\.");
+        String cleanCurrent = currentVersion.replaceAll("^[^0-9]+", "").trim();
+        String cleanServer = serverVersion.replaceAll("^[^0-9]+", "").trim();
+        if (cleanCurrent.isEmpty() || cleanServer.isEmpty()) return false;
+
+        String[] currentParts = cleanCurrent.split("\\.");
+        String[] serverParts = cleanServer.split("\\.");
         int length = Math.max(currentParts.length, serverParts.length);
 
         for (int i = 0; i < length; i++) {
-            int currentPart = i < currentParts.length ? Integer.parseInt(currentParts[i]) : 0;
-            int serverPart = i < serverParts.length ? Integer.parseInt(serverParts[i]) : 0;
+            String cDigits = i < currentParts.length ? currentParts[i].replaceAll("[^0-9]", "") : "0";
+            String sDigits = i < serverParts.length ? serverParts[i].replaceAll("[^0-9]", "") : "0";
+            int currentPart = cDigits.isEmpty() ? 0 : Integer.parseInt(cDigits);
+            int serverPart = sDigits.isEmpty() ? 0 : Integer.parseInt(sDigits);
             if (currentPart < serverPart) { return true; }
             if (currentPart > serverPart) { return false; }
         }
@@ -706,8 +728,25 @@ public class MainActivity extends Activity {
             @Override
             public void run() {
                 try {
-                    String bypassCacheUrl = getRootApiUrl() + "api/check_version.php?timestamp=" + System.currentTimeMillis();
-                    URL url = new URL(bypassCacheUrl);
+                    final String pkgName = getPackageName();
+                    final String tenantSlug = getTenantSlugFromAppUrl();
+                    final String savedTenantId = getSharedPreferences("CurvaPrefs", MODE_PRIVATE)
+                            .getString("tenant_id", "");
+                    final String currentVersion = getPackageManager().getPackageInfo(pkgName, 0).versionName;
+
+                    Uri.Builder uriBuilder = Uri.parse(getRootApiUrl() + "api/check_version.php").buildUpon()
+                            .appendQueryParameter("package", pkgName)
+                            .appendQueryParameter("current_version", currentVersion)
+                            .appendQueryParameter("timestamp", String.valueOf(System.currentTimeMillis()));
+
+                    if (!tenantSlug.isEmpty()) {
+                        uriBuilder.appendQueryParameter("app", tenantSlug);
+                    }
+                    if (savedTenantId != null && !savedTenantId.trim().isEmpty()) {
+                        uriBuilder.appendQueryParameter("tenant_id", savedTenantId.trim());
+                    }
+
+                    URL url = new URL(uriBuilder.build().toString());
                     HttpURLConnection conn = (HttpURLConnection) url.openConnection();
                     conn.setRequestMethod("GET");
                     conn.setUseCaches(false);
@@ -726,12 +765,22 @@ public class MainActivity extends Activity {
                         reader.close();
 
                         JSONObject json = new JSONObject(response.toString());
-                        if (json.getBoolean("success")) {
-                            final String serverVersion = json.has("latest_version_name") ? json.getString("latest_version_name") : "1.0.0";
-                            final boolean forceUpdate = json.getBoolean("force_update");
-                            final String updateUrl = json.getString("update_url");
-                            final String releaseNotes = json.getString("release_notes");
-                            final String currentVersion = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+                        if (json.optBoolean("success", false)) {
+                            // Validasi ketat agar update milik tenant lain/induk tidak tampil di APK ini
+                            String respPkg = json.optString("package_name", "").trim();
+                            if (!respPkg.isEmpty() && !respPkg.equalsIgnoreCase(pkgName)) {
+                                return;
+                            }
+
+                            String respSlug = json.optString("tenant_slug", json.optString("app", "")).trim();
+                            if (!tenantSlug.isEmpty() && !respSlug.isEmpty() && !respSlug.equalsIgnoreCase(tenantSlug)) {
+                                return;
+                            }
+
+                            final String serverVersion = json.optString("latest_version_name", "1.0.0").trim();
+                            final boolean forceUpdate = json.optBoolean("force_update", false);
+                            final String updateUrl = json.optString("update_url", "").trim();
+                            final String releaseNotes = json.optString("release_notes", "Pembaruan aplikasi tersedia.");
 
                             runOnUiThread(new Runnable() {
                                 @Override
@@ -806,7 +855,12 @@ public class MainActivity extends Activity {
             public void onClick(View v) {
                 dialog.dismiss();
                 try {
-                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse((url != null && !url.isEmpty()) ? url : "https://curva.web.id/download.php")));
+                    String fallbackDownload = getRootApiUrl() + "download.php";
+                    String tenantSlug = getTenantSlugFromAppUrl();
+                    if (!tenantSlug.isEmpty()) {
+                        fallbackDownload += "?app=" + Uri.encode(tenantSlug);
+                    }
+                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse((url != null && !url.isEmpty()) ? url : fallbackDownload)));
                 } catch (Exception e) {}
             }
         });
@@ -1791,7 +1845,6 @@ public class MainActivity extends Activity {
     public void sendFcmTokenToWeb() {
         if (webView == null) return;
 
-        // Jangan daftarkan token ke server saat aplikasi admin dalam kondisi logout
         if (getPackageName().toLowerCase().contains("admin")) {
             boolean isAdminLoggedIn = getSharedPreferences("CurvaPrefs", MODE_PRIVATE)
                     .getBoolean("is_admin_logged_in", false);

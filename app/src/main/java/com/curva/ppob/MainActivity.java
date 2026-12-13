@@ -28,12 +28,14 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
+import android.os.Looper;
 import android.provider.ContactsContract;
 import android.provider.MediaStore;
 import androidx.core.content.FileProvider;
 import android.util.Base64;
 import android.util.SparseArray;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewStructure;
@@ -45,6 +47,7 @@ import android.webkit.DownloadListener;
 import android.webkit.JsPromptResult;
 import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
+import android.webkit.WebBackForwardList;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -85,11 +88,14 @@ public class MainActivity extends Activity {
     private WebView webView;
     private RelativeLayout splash;
     private View topStatusStrip;
-    private Handler splashHandler = new Handler();
-    private Handler delayHandler = new Handler();
+    private Handler splashHandler = new Handler(Looper.getMainLooper());
+    private Handler delayHandler = new Handler(Looper.getMainLooper());
 
     private String fcmToken = "";
     private ValueCallback<Uri[]> filePathCallback;
+
+    // Disimpan sebagai Object agar aman di-load pada Android < 13 (API < 33)
+    private Object backInvokedCallback;
 
     private static final int FILE_CHOOSER_REQUEST = 1001;
     private static final int REQUEST_CONTACT_PERMISSION = 1002;
@@ -523,17 +529,60 @@ public class MainActivity extends Activity {
             }, 5000);
         }
 
+        setupBackNavigation();
+    }
+
+    private void setupBackNavigation() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
-                OnBackInvokedDispatcher.PRIORITY_DEFAULT,
-                new OnBackInvokedCallback() {
-                    @Override
-                    public void onBackInvoked() {
-                        handleCustomBack();
-                    }
+            OnBackInvokedCallback callback = new OnBackInvokedCallback() {
+                @Override
+                public void onBackInvoked() {
+                    handleCustomBack();
                 }
+            };
+            backInvokedCallback = callback;
+            // PRIORITY_OVERLAY memastikan gesture back di Android 13–16 selalu ditangkap
+            // terlebih dahulu sebelum sistem menutup Activity.
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_OVERLAY,
+                callback
             );
         }
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override
+    public void onBackPressed() {
+        // Fallback untuk Android 12 ke bawah atau jika enableOnBackInvokedCallback="false" di Manifest
+        handleCustomBack();
+    }
+
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_BACK) {
+            handleCustomBack();
+            return true;
+        }
+        return super.onKeyDown(keyCode, event);
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backInvokedCallback != null) {
+            try {
+                getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(
+                    (OnBackInvokedCallback) backInvokedCallback
+                );
+            } catch (Exception e) {}
+            backInvokedCallback = null;
+        }
+        if (splashHandler != null) {
+            splashHandler.removeCallbacksAndMessages(null);
+        }
+        if (delayHandler != null) {
+            delayHandler.removeCallbacksAndMessages(null);
+        }
+        super.onDestroy();
     }
 
     private void applyDynamicThemeColor(final String hexColor) {
@@ -614,23 +663,48 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    private void handleCustomBack() {
-        if (webView != null) {
-            webView.evaluateJavascript("javascript:(function() { var overlays = document.querySelectorAll('.show'); if (overlays.length > 0) { overlays.forEach(function(el) { el.classList.remove('show'); }); return 'true'; } return 'false'; })()", new ValueCallback<String>() {
-                @Override
-                public void onReceiveValue(String value) {
-                    if (!"\"true\"".equals(value) && !"true".equals(value)) {
-                        if (webView.canGoBack()) {
-                            webView.goBack();
-                        } else {
-                            performDoubleBackToExit();
-                        }
-                    }
-                }
-            });
-        } else {
-            performDoubleBackToExit();
+    private boolean canWebViewGoBackSafely() {
+        if (webView == null || !webView.canGoBack()) {
+            return false;
         }
+        try {
+            WebBackForwardList list = webView.copyBackForwardList();
+            int currentIndex = list.getCurrentIndex();
+            if (currentIndex > 0) {
+                String prevUrl = list.getItemAtIndex(currentIndex - 1).getUrl();
+                if (prevUrl != null && (prevUrl.equals("about:blank") || prevUrl.startsWith("data:"))) {
+                    return false;
+                }
+            }
+        } catch (Exception e) {}
+        return true;
+    }
+
+    private void handleCustomBack() {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (webView != null) {
+                    webView.evaluateJavascript(
+                        "(function() { var overlays = document.querySelectorAll('.show'); if (overlays.length > 0) { overlays.forEach(function(el) { el.classList.remove('show'); }); return 'true'; } return 'false'; })()",
+                        new ValueCallback<String>() {
+                            @Override
+                            public void onReceiveValue(String value) {
+                                if (!"\"true\"".equals(value) && !"true".equals(value)) {
+                                    if (canWebViewGoBackSafely()) {
+                                        webView.goBack();
+                                    } else {
+                                        performDoubleBackToExit();
+                                    }
+                                }
+                            }
+                        }
+                    );
+                } else {
+                    performDoubleBackToExit();
+                }
+            }
+        });
     }
 
     private void performDoubleBackToExit() {
@@ -640,7 +714,7 @@ public class MainActivity extends Activity {
         }
         this.doubleBackToExitPressedOnce = true;
         showToast("Tekan sekali lagi untuk keluar aplikasi");
-        new Handler().postDelayed(new Runnable() {
+        delayHandler.postDelayed(new Runnable() {
             @Override
             public void run() {
                 doubleBackToExitPressedOnce = false;

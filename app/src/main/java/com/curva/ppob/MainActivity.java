@@ -627,36 +627,96 @@ public class MainActivity extends Activity {
         }
     }
 
+    private String fetchCacheVersionLine(String fullUrl) {
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(fullUrl);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(5000);
+            conn.setUseCaches(false);
+            if (conn.getResponseCode() == 200) {
+                BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream()));
+                String rawLine = br.readLine();
+                br.close();
+                return rawLine != null ? rawLine.trim() : "";
+            }
+        } catch (Exception e) {
+        } finally {
+            if (conn != null) {
+                conn.disconnect();
+            }
+        }
+        return "";
+    }
+
     private void checkRemoteCacheWipe() {
         new Thread(new Runnable() {
             @Override
             public void run() {
                 try {
-                    URL url = new URL(getRootApiUrl() + "api/cache_version.txt?t=" + System.currentTimeMillis());
-                    HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-                    conn.setConnectTimeout(5000);
+                    long now = System.currentTimeMillis();
+                    String globalVer = fetchCacheVersionLine(getRootApiUrl() + "api/cache_version.txt?t=" + now);
 
-                    if (conn.getResponseCode() == 200) {
-                        BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream()));
-                        String rawLine = br.readLine();
-                        br.close();
-                        final String serverVersion = rawLine != null ? rawLine.trim() : "";
+                    String savedTenantId = getSharedPreferences("CurvaPrefs", MODE_PRIVATE)
+                            .getString("tenant_id", "");
+                    String tenantIdVer = "";
+                    if (savedTenantId != null && !savedTenantId.trim().isEmpty()) {
+                        String safeTid = savedTenantId.trim().replaceAll("[^0-9]", "");
+                        if (!safeTid.isEmpty()) {
+                            tenantIdVer = fetchCacheVersionLine(getRootApiUrl() + "api/cache_version_" + safeTid + ".txt?t=" + now);
+                        }
+                    }
 
-                        final String localVersion = getSharedPreferences("CurvaPrefs", MODE_PRIVATE).getString("native_cache_version", "");
+                    String tenantSlug = getTenantSlugFromAppUrl();
+                    String tenantSlugVer = "";
+                    if (!tenantSlug.isEmpty()) {
+                        String safeSlug = tenantSlug.replaceAll("[^a-zA-Z0-9_-]", "_");
+                        tenantSlugVer = fetchCacheVersionLine(getRootApiUrl() + "api/cache_version_" + safeSlug + ".txt?t=" + now);
+                    }
 
-                        if (!serverVersion.isEmpty() && !serverVersion.equals(localVersion)) {
-                            runOnUiThread(new Runnable() {
-                                @Override
-                                public void run() {
-                                    if (webView != null) {
-                                        webView.clearCache(true);
-                                        webView.evaluateJavascript("localStorage.clear(); sessionStorage.clear();", null);
-                                        getSharedPreferences("CurvaPrefs", MODE_PRIVATE).edit().putString("native_cache_version", serverVersion).apply();
+                    if (globalVer.isEmpty() && tenantIdVer.isEmpty() && tenantSlugVer.isEmpty()) {
+                        return;
+                    }
+
+                    final String serverVersion = globalVer + "|" + tenantIdVer + "|" + tenantSlugVer;
+                    final String localVersion = getSharedPreferences("CurvaPrefs", MODE_PRIVATE)
+                            .getString("native_cache_version", "");
+
+                    if (!serverVersion.equals(localVersion)) {
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (webView != null) {
+                                    // Bersihkan cache file statis WebView (HTML, CSS, JS, gambar) saja
+                                    // JANGAN hapus localStorage atau CookieManager agar sesi login member tetap utuh
+                                    webView.clearCache(true);
+
+                                    String clearAssetCacheJs =
+                                        "(function(){" +
+                                        "  try {" +
+                                        "    if ('caches' in window) {" +
+                                        "      caches.keys().then(function(names){" +
+                                        "        names.forEach(function(n){ caches.delete(n); });" +
+                                        "      });" +
+                                        "    }" +
+                                        "  } catch(e) {}" +
+                                        "})();";
+                                    webView.evaluateJavascript(clearAssetCacheJs, null);
+
+                                    getSharedPreferences("CurvaPrefs", MODE_PRIVATE).edit()
+                                            .putString("native_cache_version", serverVersion)
+                                            .apply();
+
+                                    saveCookies();
+
+                                    String currentUrl = webView.getUrl();
+                                    if (currentUrl != null && currentUrl.startsWith("http")) {
                                         webView.reload();
                                     }
                                 }
-                            });
-                        }
+                            }
+                        });
                     }
                 } catch (Exception e) {}
             }
@@ -1028,6 +1088,7 @@ public class MainActivity extends Activity {
                 "updateFCMToken: function() { prompt('AndroidBridge:updateFCMToken', ''); }," +
                 "onAdminLogin: function(tenantId) { prompt('AndroidBridge:onAdminLogin', tenantId || '1'); }," +
                 "onAdminLogout: function() { prompt('AndroidBridge:onAdminLogout', ''); }," +
+                "setTenantId: function(tenantId) { prompt('AndroidBridge:setTenantId', tenantId || ''); }," +
                 "setAppLock: function(status) { prompt('AndroidBridge:setAppLock', status); }," +
                 "setThemeColor: function(hex) { prompt('AndroidBridge:setThemeColor', hex); }," +
                 "getPrinters: function() { return prompt('AndroidBridge:getPrinters', ''); }," +
@@ -1125,6 +1186,14 @@ public class MainActivity extends Activity {
                 return true;
             } else if (action.equals("onAdminLogout")) {
                 handleAdminLogout();
+                result.confirm("OK");
+                return true;
+            } else if (action.equals("setTenantId")) {
+                if (defaultValue != null && !defaultValue.trim().isEmpty()) {
+                    getSharedPreferences("CurvaPrefs", MODE_PRIVATE).edit()
+                            .putString("tenant_id", defaultValue.trim())
+                            .apply();
+                }
                 result.confirm("OK");
                 return true;
             } else if (action.equals("setAppLock")) {
@@ -1567,7 +1636,7 @@ public class MainActivity extends Activity {
             if (majorClass == BluetoothClass.Device.Major.AUDIO_VIDEO || majorClass == BluetoothClass.Device.Major.PHONE || majorClass == BluetoothClass.Device.Major.COMPUTER) {
                 continue;
             }
-            if (majorClass == BluetoothClass.Device.Major.IMAGING || name.contains("print") || name.contains("mtp") || name.contains("zj") || name.contains("58") || name.contains("80") || name.contains("pt-") || name.contains("blue")) {
+            if (majorClass == BluetoothClass.Device.Major.IMAGING || name.toLowerCase().contains("print") || name.toLowerCase().contains("mtp") || name.toLowerCase().contains("zj") || name.toLowerCase().contains("58") || name.toLowerCase().contains("80") || name.toLowerCase().contains("pt-") || name.toLowerCase().contains("blue")) {
                 likelyPrinters.add(device);
             } else {
                 otherDevices.add(device);

@@ -82,6 +82,7 @@ import java.net.URL;
 import java.util.ArrayList;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class MainActivity extends Activity {
 
@@ -503,11 +504,9 @@ public class MainActivity extends Activity {
             }
         });
 
-        checkRemoteCacheWipe();
-
         String initialUrl = handleDeepLink(getIntent());
         if (isNetworkAvailable()) {
-            webView.loadUrl(initialUrl);
+            checkRemoteCacheWipeAndLoad(initialUrl);
         } else {
             showOfflineScreen(webView);
         }
@@ -541,8 +540,6 @@ public class MainActivity extends Activity {
                 }
             };
             backInvokedCallback = callback;
-            // PRIORITY_OVERLAY memastikan gesture back di Android 13–16 selalu ditangkap
-            // terlebih dahulu sebelum sistem menutup Activity.
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                 OnBackInvokedDispatcher.PRIORITY_OVERLAY,
                 callback
@@ -553,7 +550,6 @@ public class MainActivity extends Activity {
     @SuppressWarnings("deprecation")
     @Override
     public void onBackPressed() {
-        // Fallback untuk Android 12 ke bawah atau jika enableOnBackInvokedCallback="false" di Manifest
         handleCustomBack();
     }
 
@@ -632,8 +628,8 @@ public class MainActivity extends Activity {
         try {
             URL url = new URL(fullUrl);
             conn = (HttpURLConnection) url.openConnection();
-            conn.setConnectTimeout(5000);
-            conn.setReadTimeout(5000);
+            conn.setConnectTimeout(2500);
+            conn.setReadTimeout(2500);
             conn.setUseCaches(false);
             if (conn.getResponseCode() == 200) {
                 BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream()));
@@ -650,10 +646,27 @@ public class MainActivity extends Activity {
         return "";
     }
 
-    private void checkRemoteCacheWipe() {
+    private void checkRemoteCacheWipeAndLoad(final String targetUrl) {
+        final AtomicBoolean urlLoaded = new AtomicBoolean(false);
+
+        final Runnable loadOnce = new Runnable() {
+            @Override
+            public void run() {
+                if (urlLoaded.compareAndSet(false, true) && webView != null && !isFinishing()) {
+                    webView.loadUrl(targetUrl);
+                }
+            }
+        };
+
+        // Fallback jaminan halaman tetap dimuat maksimal 2.8 detik jika jaringan lambat
+        delayHandler.postDelayed(loadOnce, 2800);
+
         new Thread(new Runnable() {
             @Override
             public void run() {
+                boolean shouldClear = false;
+                String newServerVersion = "";
+
                 try {
                     long now = System.currentTimeMillis();
                     String globalVer = fetchCacheVersionLine(getRootApiUrl() + "api/cache_version.txt?t=" + now);
@@ -675,50 +688,34 @@ public class MainActivity extends Activity {
                         tenantSlugVer = fetchCacheVersionLine(getRootApiUrl() + "api/cache_version_" + safeSlug + ".txt?t=" + now);
                     }
 
-                    if (globalVer.isEmpty() && tenantIdVer.isEmpty() && tenantSlugVer.isEmpty()) {
-                        return;
-                    }
+                    if (!globalVer.isEmpty() || !tenantIdVer.isEmpty() || !tenantSlugVer.isEmpty()) {
+                        newServerVersion = globalVer + "|" + tenantIdVer + "|" + tenantSlugVer;
+                        String localVersion = getSharedPreferences("CurvaPrefs", MODE_PRIVATE)
+                                .getString("native_cache_version", "");
 
-                    final String serverVersion = globalVer + "|" + tenantIdVer + "|" + tenantSlugVer;
-                    final String localVersion = getSharedPreferences("CurvaPrefs", MODE_PRIVATE)
-                            .getString("native_cache_version", "");
-
-                    if (!serverVersion.equals(localVersion)) {
-                        runOnUiThread(new Runnable() {
-                            @Override
-                            public void run() {
-                                if (webView != null) {
-                                    // Bersihkan cache file statis WebView (HTML, CSS, JS, gambar) saja
-                                    // JANGAN hapus localStorage atau CookieManager agar sesi login member tetap utuh
-                                    webView.clearCache(true);
-
-                                    String clearAssetCacheJs =
-                                        "(function(){" +
-                                        "  try {" +
-                                        "    if ('caches' in window) {" +
-                                        "      caches.keys().then(function(names){" +
-                                        "        names.forEach(function(n){ caches.delete(n); });" +
-                                        "      });" +
-                                        "    }" +
-                                        "  } catch(e) {}" +
-                                        "})();";
-                                    webView.evaluateJavascript(clearAssetCacheJs, null);
-
-                                    getSharedPreferences("CurvaPrefs", MODE_PRIVATE).edit()
-                                            .putString("native_cache_version", serverVersion)
-                                            .apply();
-
-                                    saveCookies();
-
-                                    String currentUrl = webView.getUrl();
-                                    if (currentUrl != null && currentUrl.startsWith("http")) {
-                                        webView.reload();
-                                    }
-                                }
-                            }
-                        });
+                        if (!newServerVersion.equals(localVersion)) {
+                            shouldClear = true;
+                        }
                     }
                 } catch (Exception e) {}
+
+                final boolean clearBeforeLoad = shouldClear;
+                final String versionToSave = newServerVersion;
+
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        delayHandler.removeCallbacks(loadOnce);
+                        if (webView != null && clearBeforeLoad) {
+                            // Hapus cache aset statis WebView SAJA tanpa menyentuh localStorage atau Cookie sesi login
+                            webView.clearCache(true);
+                            getSharedPreferences("CurvaPrefs", MODE_PRIVATE).edit()
+                                    .putString("native_cache_version", versionToSave)
+                                    .apply();
+                        }
+                        loadOnce.run();
+                    }
+                });
             }
         }).start();
     }
@@ -900,7 +897,6 @@ public class MainActivity extends Activity {
 
                         JSONObject json = new JSONObject(response.toString());
                         if (json.optBoolean("success", false)) {
-                            // Validasi ketat agar update milik tenant lain/induk tidak tampil di APK ini
                             String respPkg = json.optString("package_name", "").trim();
                             if (!respPkg.isEmpty() && !respPkg.equalsIgnoreCase(pkgName)) {
                                 return;

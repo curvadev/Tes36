@@ -2,7 +2,6 @@ package com.curva.ppob;
 
 import android.annotation.TargetApi;
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.app.DownloadManager;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothClass;
@@ -12,7 +11,6 @@ import android.content.ActivityNotFoundException;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
-import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
@@ -20,7 +18,6 @@ import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
-import android.graphics.PorterDuff;
 import android.net.ConnectivityManager;
 import android.net.NetworkInfo;
 import android.net.Uri;
@@ -44,6 +41,7 @@ import android.view.WindowManager;
 import android.view.autofill.AutofillValue;
 import android.webkit.CookieManager;
 import android.webkit.DownloadListener;
+import android.webkit.JavascriptInterface;
 import android.webkit.JsPromptResult;
 import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
@@ -51,14 +49,12 @@ import android.webkit.WebBackForwardList;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
-import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.ProgressBar;
 import android.widget.RelativeLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -95,7 +91,6 @@ public class MainActivity extends Activity {
     private String fcmToken = "";
     private ValueCallback<Uri[]> filePathCallback;
 
-    // Disimpan sebagai Object agar aman di-load pada Android < 13 (API < 33)
     private Object backInvokedCallback;
 
     private static final int FILE_CHOOSER_REQUEST = 1001;
@@ -142,6 +137,150 @@ public class MainActivity extends Activity {
 
         @Override
         public void autofill(SparseArray<AutofillValue> values) {
+        }
+    }
+
+    // Bridge Native langsung tersedia sejak halaman pertama kali dimuat
+    public class WebAppInterface {
+        @JavascriptInterface
+        public String getContacts() {
+            return getContactsFromDevice();
+        }
+
+        @JavascriptInterface
+        public void requestContactPermission() {
+            MainActivity.this.requestContactPermission();
+        }
+
+        @JavascriptInterface
+        public void showToast(String message) {
+            MainActivity.this.showToast(message);
+        }
+
+        @JavascriptInterface
+        public void openContactPicker() {
+            MainActivity.this.openContactPicker();
+        }
+
+        @JavascriptInterface
+        public void scanBarcode() {
+            MainActivity.this.scanBarcode();
+        }
+
+        @JavascriptInterface
+        public void printReceipt(String data) {
+            autoPrintReceipt(data, "");
+        }
+
+        @JavascriptInterface
+        public void printReceipt(String data, String base64) {
+            autoPrintReceipt(data, base64 == null ? "" : base64);
+        }
+
+        @JavascriptInterface
+        public void shareImage(String base64) {
+            MainActivity.this.shareImage(base64);
+        }
+
+        @JavascriptInterface
+        public void shareReceiptText(String base64) {
+            MainActivity.this.shareReceiptText(base64, "Berikut adalah bukti pembayaran.");
+        }
+
+        @JavascriptInterface
+        public void shareReceiptText(String base64, String caption) {
+            MainActivity.this.shareReceiptText(base64, caption == null ? "" : caption);
+        }
+
+        @JavascriptInterface
+        public void saveImage(String base64, String filename) {
+            MainActivity.this.saveImage(base64, filename);
+        }
+
+        @JavascriptInterface
+        public void openApp(String url) {
+            openAppNative(url);
+        }
+
+        @JavascriptInterface
+        public void updateFCMToken() {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    sendFcmTokenToWeb();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void onAdminLogin(String tenantId) {
+            handleAdminLogin(tenantId);
+        }
+
+        @JavascriptInterface
+        public void onAdminLogout() {
+            handleAdminLogout();
+        }
+
+        @JavascriptInterface
+        public void setTenantId(String tenantId) {
+            if (tenantId != null && !tenantId.trim().isEmpty()) {
+                getSharedPreferences("CurvaPrefs", MODE_PRIVATE).edit()
+                        .putString("tenant_id", tenantId.trim())
+                        .apply();
+            }
+        }
+
+        @JavascriptInterface
+        public void setAppLock(String status) {
+            getSharedPreferences("CurvaPrefs", MODE_PRIVATE).edit()
+                    .putBoolean("is_app_lock_enabled", "true".equalsIgnoreCase(status))
+                    .apply();
+        }
+
+        @JavascriptInterface
+        public void setThemeColor(String hex) {
+            applyDynamicThemeColor(hex);
+        }
+
+        @JavascriptInterface
+        public String getPrinters() {
+            return getPairedPrintersList();
+        }
+
+        @JavascriptInterface
+        public void printReceiptMAC(String data) {
+            String textToPrint = "";
+            String logoBase64 = "";
+            String macAddress = "";
+            if (data != null && data.contains("|||SPLIT|||")) {
+                String[] parts = data.split("\\|\\|\\|SPLIT\\|\\|\\|");
+                textToPrint = parts.length > 0 ? parts[0] : "";
+                logoBase64 = parts.length > 1 ? parts[1] : "";
+                macAddress = parts.length > 2 ? parts[2] : "";
+            }
+            printToSpecificPrinter(textToPrint, logoBase64, macAddress);
+        }
+
+        @JavascriptInterface
+        public String savePdf(String base64, String filename) {
+            savePdfNative(base64, (filename == null || filename.isEmpty()) ? "File.pdf" : filename, "application/pdf");
+            return "OK";
+        }
+
+        @JavascriptInterface
+        public String saveFile(String base64, String filename, String mime) {
+            savePdfNative(
+                base64,
+                (filename == null || filename.isEmpty()) ? "File.pdf" : filename,
+                (mime == null || mime.isEmpty()) ? "application/pdf" : mime
+            );
+            return "OK";
+        }
+
+        @JavascriptInterface
+        public void flushCookies() {
+            saveCookies();
         }
     }
 
@@ -466,7 +605,6 @@ public class MainActivity extends Activity {
                 tryHideSplash();
 
                 saveCookies();
-                injectAndroidBridge();
                 sendFcmTokenToWeb();
 
                 disableAutofill(null, null);
@@ -531,6 +669,18 @@ public class MainActivity extends Activity {
         setupBackNavigation();
     }
 
+    @Override
+    protected void onPause() {
+        saveCookies();
+        super.onPause();
+    }
+
+    @Override
+    protected void onStop() {
+        saveCookies();
+        super.onStop();
+    }
+
     private void setupBackNavigation() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             OnBackInvokedCallback callback = new OnBackInvokedCallback() {
@@ -564,6 +714,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        saveCookies();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backInvokedCallback != null) {
             try {
                 getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(
@@ -658,7 +809,6 @@ public class MainActivity extends Activity {
             }
         };
 
-        // Fallback jaminan halaman tetap dimuat maksimal 2.8 detik jika jaringan lambat
         delayHandler.postDelayed(loadOnce, 2800);
 
         new Thread(new Runnable() {
@@ -707,7 +857,6 @@ public class MainActivity extends Activity {
                     public void run() {
                         delayHandler.removeCallbacks(loadOnce);
                         if (webView != null && clearBeforeLoad) {
-                            // Hapus cache aset statis WebView SAJA tanpa menyentuh localStorage atau Cookie sesi login
                             webView.clearCache(true);
                             getSharedPreferences("CurvaPrefs", MODE_PRIVATE).edit()
                                     .putString("native_cache_version", versionToSave)
@@ -1069,32 +1218,6 @@ public class MainActivity extends Activity {
         return urlToLoad;
     }
 
-    private void injectAndroidBridge() {
-        String js = "javascript:(function(){ if (typeof window.Android === 'undefined') { window.Android = {" +
-                "getContacts: function() { return prompt('AndroidBridge:getContacts', ''); }," +
-                "requestContactPermission: function() { prompt('AndroidBridge:requestContactPermission', ''); }," +
-                "showToast: function(message) { prompt('AndroidBridge:showToast', message); }," +
-                "openContactPicker: function() { prompt('AndroidBridge:openContactPicker', ''); }," +
-                "scanBarcode: function() { prompt('AndroidBridge:scanBarcode', ''); }," +
-                "printReceipt: function(data, base64) { if(base64 === undefined) base64 = ''; prompt('AndroidBridge:printReceipt', data + '|||SPLIT|||' + base64); }," +
-                "shareImage: function(base64) { prompt('AndroidBridge:shareImage', base64); }," +
-                "shareReceiptText: function(base64, caption) { if(caption === undefined) caption = ''; prompt('AndroidBridge:shareReceiptText', base64 + '|||SPLIT|||' + caption); }," +
-                "saveImage: function(base64, filename) { prompt('AndroidBridge:saveImage', base64 + '|||SPLIT|||' + filename); }," +
-                "openApp: function(url) { prompt('AndroidBridge:openApp', url); }," +
-                "updateFCMToken: function() { prompt('AndroidBridge:updateFCMToken', ''); }," +
-                "onAdminLogin: function(tenantId) { prompt('AndroidBridge:onAdminLogin', tenantId || '1'); }," +
-                "onAdminLogout: function() { prompt('AndroidBridge:onAdminLogout', ''); }," +
-                "setTenantId: function(tenantId) { prompt('AndroidBridge:setTenantId', tenantId || ''); }," +
-                "setAppLock: function(status) { prompt('AndroidBridge:setAppLock', status); }," +
-                "setThemeColor: function(hex) { prompt('AndroidBridge:setThemeColor', hex); }," +
-                "getPrinters: function() { return prompt('AndroidBridge:getPrinters', ''); }," +
-                "printReceiptMAC: function(data) { prompt('AndroidBridge:printReceiptMAC', data); }," +
-                "savePdf: function(base64, filename) { return prompt('AndroidBridge:savePdf', base64 + '|||SPLIT|||' + (filename || 'File.pdf')); }," +
-                "saveFile: function(base64, filename, mime) { return prompt('AndroidBridge:saveFile', base64 + '|||SPLIT|||' + (filename || 'File.pdf') + '|||SPLIT|||' + (mime || 'application/pdf')); }" +
-                "}; } })()";
-        webView.evaluateJavascript(js, null);
-    }
-
     private void handleAdminLogin(String tenantId) {
         final String cleanTid = (tenantId == null || tenantId.trim().isEmpty()) ? "1" : tenantId.trim();
         getSharedPreferences("CurvaPrefs", MODE_PRIVATE).edit()
@@ -1301,6 +1424,9 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         }
+
+        // Daftarkan window.Android sejak awal sebelum halaman dimuat
+        webView.addJavascriptInterface(new WebAppInterface(), "Android");
 
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
@@ -1773,7 +1899,6 @@ public class MainActivity extends Activity {
         } catch (IOException e) { e.printStackTrace(); }
     }
 
-    @android.webkit.JavascriptInterface
     private void shareReceiptText(String base64Data, String customCaption) {
         try {
             byte[] decodedString = Base64.decode(base64Data, Base64.DEFAULT);
@@ -1801,7 +1926,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    @android.webkit.JavascriptInterface
     public void saveImage(String base64String, String fileName) {
         try {
             byte[] decodedString = android.util.Base64.decode(base64String, android.util.Base64.DEFAULT);
@@ -1962,7 +2086,9 @@ public class MainActivity extends Activity {
 
     private void saveCookies() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            CookieManager.getInstance().flush();
+            try {
+                CookieManager.getInstance().flush();
+            } catch (Exception e) {}
         }
     }
 

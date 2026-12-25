@@ -26,6 +26,25 @@
     },
     {
       "client_info": {
+        "mobilesdk_app_id": "1:367207430437:android:01e45f2f7cb0c4eff602cc",
+        "android_client_info": {
+          "package_name": "id.curva.gagantupay"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyChFPFQyYZXgZGc6Hja_R9p02wuSDecqys"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
         "mobilesdk_app_id": "1:367207430437:android:f32288ba1983e041f602cc",
         "android_client_info": {
           "package_name": "id.curva.payment"

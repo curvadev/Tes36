@@ -369,7 +369,10 @@ jobs:
                 cp raw_splash app/src/main/res/raw/splash_video.mp4
                 rm -f app/src/main/res/drawable/splash_logo.* app/src/main/res/drawable/splash.* app/src/main/res/drawable/logo_splash.*
 
-                # Ekstrak frame pertama MP4 sebagai poster awal & deteksi warna teks
+                # Pastikan ffmpeg tersedia untuk ekstrak frame pertama MP4 sebagai poster awal & deteksi warna teks
+                if ! command -v ffmpeg >/dev/null 2>&1; then
+                  sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg || true
+                fi
                 if command -v ffmpeg >/dev/null 2>&1; then
                   ffmpeg -y -loglevel error -i raw_splash -vframes 1 -vf "scale='min(1080,iw)':-2" custom_splash.png || true
                 fi
@@ -377,6 +380,7 @@ jobs:
                   cp custom_splash.png app/src/main/res/drawable/splash_logo.png
                   cp custom_splash.png app/src/main/res/drawable/splash.png
                   cp custom_splash.png app/src/main/res/drawable/logo_splash.png
+                  echo "Poster frame pertama MP4 berhasil diekstrak ke drawable/splash_logo.png."
                 fi
                 echo "Splash screen Video MP4 berhasil dipasang di res/raw/splash_video.mp4."
 

@@ -94,6 +94,7 @@ public class MainActivity extends Activity {
     private TextureView splashVideoView;
     private MediaPlayer splashMediaPlayer;
     private View topStatusStrip;
+    private android.app.Dialog activeUpdateDialog;
     private Handler splashHandler = new Handler(Looper.getMainLooper());
     private Handler delayHandler = new Handler(Looper.getMainLooper());
 
@@ -295,6 +296,15 @@ public class MainActivity extends Activity {
         }
     }
 
+    private boolean isAdminApplication() {
+        String pkg = getPackageName() == null ? "" : getPackageName().toLowerCase();
+        if (pkg.contains("admin")) {
+            return true;
+        }
+        String url = APP_URL == null ? "" : APP_URL.toLowerCase();
+        return url.contains("/admin");
+    }
+
     private String getHomeUrl() {
         String raw = APP_URL == null ? "" : APP_URL.trim();
         String base = raw;
@@ -315,7 +325,7 @@ public class MainActivity extends Activity {
             base += "/";
         }
 
-        if (getPackageName().toLowerCase().contains("admin")) {
+        if (isAdminApplication()) {
             base += "login.php";
         } else {
             base += "index.php";
@@ -617,7 +627,7 @@ public class MainActivity extends Activity {
         }
 
         try {
-            if (getPackageName().toLowerCase().contains("admin")) {
+            if (isAdminApplication()) {
                 boolean isAdminLoggedIn = getSharedPreferences("CurvaPrefs", MODE_PRIVATE)
                         .getBoolean("is_admin_logged_in", false);
                 if (!isAdminLoggedIn) {
@@ -822,10 +832,7 @@ public class MainActivity extends Activity {
             isAppUnlocked = true;
             lockPassed = true;
             checkNotificationPermission();
-
-            if (!getPackageName().toLowerCase().contains("admin")) {
-                checkForAppUpdate();
-            }
+            checkForAppUpdate();
         }
 
         setupWebView();
@@ -991,6 +998,10 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         saveCookies();
         releaseSplashVideo();
+        if (activeUpdateDialog != null && activeUpdateDialog.isShowing()) {
+            try { activeUpdateDialog.dismiss(); } catch (Exception ignored) {}
+            activeUpdateDialog = null;
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backInvokedCallback != null) {
             try {
                 getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(
@@ -1236,10 +1247,7 @@ public class MainActivity extends Activity {
                 releaseSplashVideo();
                 splash.setVisibility(View.GONE);
                 checkNotificationPermission();
-
-                if (!getPackageName().toLowerCase().contains("admin")) {
-                    checkForAppUpdate();
-                }
+                checkForAppUpdate();
             }
         }).start();
     }
@@ -1286,6 +1294,7 @@ public class MainActivity extends Activity {
             public void run() {
                 try {
                     final String pkgName = getPackageName();
+                    final boolean isAdminApp = isAdminApplication();
                     final String tenantSlug = getTenantSlugFromAppUrl();
                     final String savedTenantId = getSharedPreferences("CurvaPrefs", MODE_PRIVATE)
                             .getString("tenant_id", "");
@@ -1293,14 +1302,17 @@ public class MainActivity extends Activity {
 
                     Uri.Builder uriBuilder = Uri.parse(getRootApiUrl() + "api/check_version.php").buildUpon()
                             .appendQueryParameter("package", pkgName)
+                            .appendQueryParameter("app_type", isAdminApp ? "admin" : "member")
                             .appendQueryParameter("current_version", currentVersion)
                             .appendQueryParameter("timestamp", String.valueOf(System.currentTimeMillis()));
 
-                    if (!tenantSlug.isEmpty()) {
-                        uriBuilder.appendQueryParameter("app", tenantSlug);
-                    }
-                    if (savedTenantId != null && !savedTenantId.trim().isEmpty()) {
-                        uriBuilder.appendQueryParameter("tenant_id", savedTenantId.trim());
+                    if (!isAdminApp) {
+                        if (!tenantSlug.isEmpty()) {
+                            uriBuilder.appendQueryParameter("app", tenantSlug);
+                        }
+                        if (savedTenantId != null && !savedTenantId.trim().isEmpty()) {
+                            uriBuilder.appendQueryParameter("tenant_id", savedTenantId.trim());
+                        }
                     }
 
                     URL url = new URL(uriBuilder.build().toString());
@@ -1328,9 +1340,11 @@ public class MainActivity extends Activity {
                                 return;
                             }
 
-                            String respSlug = json.optString("tenant_slug", json.optString("app", "")).trim();
-                            if (!tenantSlug.isEmpty() && !respSlug.isEmpty() && !respSlug.equalsIgnoreCase(tenantSlug)) {
-                                return;
+                            if (!isAdminApp) {
+                                String respSlug = json.optString("tenant_slug", json.optString("app", "")).trim();
+                                if (!tenantSlug.isEmpty() && !respSlug.isEmpty() && !respSlug.equalsIgnoreCase(tenantSlug)) {
+                                    return;
+                                }
                             }
 
                             final String serverVersion = json.optString("latest_version_name", "1.0.0").trim();
@@ -1354,9 +1368,14 @@ public class MainActivity extends Activity {
     }
 
     private void showUpdateDialog(final boolean isForced, final String url, String notes) {
+        if (activeUpdateDialog != null && activeUpdateDialog.isShowing()) {
+            return;
+        }
         final android.app.Dialog dialog = new android.app.Dialog(MainActivity.this);
+        activeUpdateDialog = dialog;
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         dialog.setCancelable(!isForced);
+        dialog.setCanceledOnTouchOutside(!isForced);
         if (dialog.getWindow() != null) {
             dialog.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
         }
@@ -1372,7 +1391,7 @@ public class MainActivity extends Activity {
         root.setBackground(bgShape);
 
         TextView title = new TextView(this);
-        title.setText("Pembaruan Tersedia \uD83D\uDE80");
+        title.setText(isForced ? "Wajib Pembaruan \uD83D\uDE80" : "Pembaruan Tersedia \uD83D\uDE80");
         title.setTextSize(22);
         title.setTextColor(Color.parseColor("#1e293b"));
         title.setTypeface(null, android.graphics.Typeface.BOLD);
@@ -1409,11 +1428,13 @@ public class MainActivity extends Activity {
         btnUpdate.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                dialog.dismiss();
+                if (!isForced) {
+                    dialog.dismiss();
+                }
                 try {
                     String fallbackDownload = getRootApiUrl() + "download.php";
                     String tenantSlug = getTenantSlugFromAppUrl();
-                    if (!tenantSlug.isEmpty()) {
+                    if (!isAdminApplication() && !tenantSlug.isEmpty()) {
                         fallbackDownload += "?app=" + Uri.encode(tenantSlug);
                     }
                     startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse((url != null && !url.isEmpty()) ? url : fallbackDownload)));
@@ -1444,6 +1465,15 @@ public class MainActivity extends Activity {
             });
             root.addView(btnLater, laterParams);
         }
+
+        dialog.setOnDismissListener(new android.content.DialogInterface.OnDismissListener() {
+            @Override
+            public void onDismiss(android.content.DialogInterface d) {
+                if (activeUpdateDialog == dialog) {
+                    activeUpdateDialog = null;
+                }
+            }
+        });
 
         dialog.setContentView(root);
         if (dialog.getWindow() != null) {
@@ -2403,7 +2433,7 @@ public class MainActivity extends Activity {
     public void sendFcmTokenToWeb() {
         if (webView == null) return;
 
-        if (getPackageName().toLowerCase().contains("admin")) {
+        if (isAdminApplication()) {
             boolean isAdminLoggedIn = getSharedPreferences("CurvaPrefs", MODE_PRIVATE)
                     .getBoolean("is_admin_logged_in", false);
             if (!isAdminLoggedIn) {

@@ -1391,7 +1391,7 @@ public class MainActivity extends Activity {
         root.setBackground(bgShape);
 
         TextView title = new TextView(this);
-        title.setText(isForced ? "Wajib Pembaruan \uD83D\uDE80" : "Pembaruan Tersedia \uD83D\uDE80");
+        title.setText("Pembaruan Tersedia \uD83D\uDE80");
         title.setTextSize(22);
         title.setTextColor(Color.parseColor("#1e293b"));
         title.setTypeface(null, android.graphics.Typeface.BOLD);

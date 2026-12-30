@@ -116,12 +116,13 @@ jobs:
           GOOGLE_SERVICES_URL: ${{ inputs.google_services_url }}
         run: |
           UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+          CURL_DL_OPTS="-4 --http1.1 -sSL --connect-timeout 25 --max-time 90 --retry 3 --retry-delay 4"
 
           # Hapus JAR support lama di app/libs agar tidak bentrok dengan AndroidX saat Jetifier berjalan
           rm -f app/libs/android-support-*.jar app/libs/support-v4*.jar
 
           if [ -n "$GOOGLE_SERVICES_URL" ]; then
-            curl -sSL -A "$UA" "$GOOGLE_SERVICES_URL" -o tmp_google_services.json || true
+            curl $CURL_DL_OPTS -A "$UA" "$GOOGLE_SERVICES_URL" -o tmp_google_services.json || true
             if [ -s tmp_google_services.json ] && python3 -c "import json; json.load(open('tmp_google_services.json'))" 2>/dev/null; then
               mv tmp_google_services.json app/google-services.json
               echo "google-services.json kustom valid terpasang."
@@ -273,7 +274,7 @@ jobs:
 
           # 6. Pasang Icon Kustom (normalisasi ke PNG32 bersih & resize sesuai dpi agar lolos AAPT2)
           if [ -n "$LOGO_URL" ]; then
-            curl -fsSL -A "$UA" "$LOGO_URL" -o raw_logo || true
+            curl $CURL_DL_OPTS -f -A "$UA" "$LOGO_URL" -o raw_logo || true
             if [ -s raw_logo ]; then
               if command -v convert >/dev/null 2>&1; then
                 convert "raw_logo[0]" -auto-orient -strip -resize 192x192! PNG32:custom_logo.png || true
@@ -355,7 +356,7 @@ jobs:
           # 7. Pasang Splash Kustom (Gambar PNG/JPG/WebP, Animasi GIF, atau Video MP4)
           if [ -n "$SPLASH_URL" ]; then
             rm -f raw_splash custom_splash.png
-            curl -fsSL -A "$UA" "$SPLASH_URL" -o raw_splash || true
+            curl $CURL_DL_OPTS -f -A "$UA" "$SPLASH_URL" -o raw_splash || true
             if [ -s raw_splash ]; then
               MIME_TYPE=$(file -b --mime-type raw_splash 2>/dev/null | tr '[:upper:]' '[:lower:]')
               URL_CLEAN=$(echo "$SPLASH_URL" | cut -d'?' -f1 | tr '[:upper:]' '[:lower:]')
@@ -441,10 +442,28 @@ jobs:
           K_PASS="${KEY_PASS:-android123}"
 
           echo "Mengunduh Keystore permanen milik ${EFFECTIVE_TENANT}..."
+          HTTP_CODE="000"
+          KS_REACHED=0
           if [ -n "$KEYSTORE_URL" ]; then
-            HTTP_CODE=$(curl -sSL -w "%{http_code}" -A "$UA" "$KEYSTORE_URL" -o app/release.jks || echo "000")
-          else
-            HTTP_CODE="000"
+            for ks_try in 1 2 3; do
+              set +e
+              HTTP_CODE=$(curl -4 --http1.1 -sSL --connect-timeout 25 --max-time 60 -w "%{http_code}" -A "$UA" "$KEYSTORE_URL" -o app/release.jks)
+              KS_EXIT=$?
+              set -e
+              if [ "$KS_EXIT" -eq 0 ] && { [ "$HTTP_CODE" = "200" ] || [ "$HTTP_CODE" = "404" ]; }; then
+                KS_REACHED=1
+                break
+              fi
+              echo "Gagal menghubungi server keystore (percobaan ${ks_try}/3, exit=${KS_EXIT}, http=${HTTP_CODE:-000}). Mencoba ulang..."
+              HTTP_CODE="000"
+              rm -f app/release.jks
+              sleep $((ks_try * 4))
+            done
+
+            if [ "$KS_REACHED" -ne 1 ]; then
+              echo "Error: Server keystore tidak dapat dihubungi setelah 3 percobaan. Build dihentikan agar tidak menimpa keystore permanen."
+              exit 1
+            fi
           fi
 
           if [ "$HTTP_CODE" = "200" ] && [ -s app/release.jks ] && keytool -list -keystore app/release.jks -storepass "$KS_PASS" >/dev/null 2>&1; then
@@ -539,13 +558,38 @@ jobs:
 
           for f in output_build/*; do
             if [ -s "$f" ]; then
-              echo "Mengunggah $(basename "$f") ke server..."
-              RESP=$(curl -sSL -w "\nHTTP_STATUS:%{http_code}" -A "$UA" -X POST -F "file=@$f" "$SERVER_UPLOAD_URL")
-              echo "$RESP"
-              STATUS=$(echo "$RESP" | grep "HTTP_STATUS:" | cut -d':' -f2)
-              if [ "$STATUS" != "200" ]; then
-                echo "Gagal mengunggah $(basename "$f") dengan status HTTP $STATUS"
+              FNAME=$(basename "$f")
+              UPLOADED=0
+              for attempt in 1 2 3 4; do
+                echo "Mengunggah ${FNAME} ke server (percobaan ${attempt}/4)..."
+                set +e
+                RESP=$(curl -4 --http1.1 -sSL \
+                  --connect-timeout 25 \
+                  --max-time 180 \
+                  -H "Expect:" \
+                  -w "\nHTTP_STATUS:%{http_code}" \
+                  -A "$UA" \
+                  -X POST \
+                  -F "file=@$f" \
+                  "$SERVER_UPLOAD_URL")
+                CURL_EXIT=$?
+                set -e
+
+                echo "$RESP"
+                STATUS=$(echo "$RESP" | grep "HTTP_STATUS:" | tail -n 1 | cut -d':' -f2 | tr -d '[:space:]')
+                if [ "$CURL_EXIT" -eq 0 ] && [ "$STATUS" = "200" ]; then
+                  UPLOADED=1
+                  break
+                fi
+
+                echo "Upload ${FNAME} gagal (curl_exit=${CURL_EXIT}, http=${STATUS:-000}). Mencoba ulang..."
+                sleep $((attempt * 5))
+              done
+
+              if [ "$UPLOADED" -ne 1 ]; then
+                echo "Gagal mengunggah ${FNAME} setelah 4 percobaan."
                 exit 1
               fi
+              sleep 2
             fi
           done

@@ -14,10 +14,14 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.graphics.Matrix;
+import android.graphics.SurfaceTexture;
+import android.media.MediaPlayer;
 import android.net.ConnectivityManager;
 import android.net.NetworkInfo;
 import android.net.Uri;
@@ -34,6 +38,8 @@ import android.util.SparseArray;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.Surface;
+import android.view.TextureView;
 import android.view.View;
 import android.view.ViewStructure;
 import android.view.Window;
@@ -62,6 +68,7 @@ import android.widget.Toast;
 import android.window.OnBackInvokedDispatcher;
 import android.window.OnBackInvokedCallback;
 
+import com.bumptech.glide.Glide;
 import com.google.firebase.messaging.FirebaseMessaging;
 import com.journeyapps.barcodescanner.CaptureActivity;
 import org.json.JSONArray;
@@ -84,6 +91,8 @@ public class MainActivity extends Activity {
 
     private WebView webView;
     private RelativeLayout splash;
+    private TextureView splashVideoView;
+    private MediaPlayer splashMediaPlayer;
     private View topStatusStrip;
     private Handler splashHandler = new Handler(Looper.getMainLooper());
     private Handler delayHandler = new Handler(Looper.getMainLooper());
@@ -111,6 +120,8 @@ public class MainActivity extends Activity {
     private boolean pageReady = false;
     private boolean lockPassed = false;
     private boolean splashHidden = false;
+    private boolean videoSplashActive = false;
+    private boolean videoSplashDone = false;
 
     // =======================================================
     // TARGET GITHUB ACTIONS (JANGAN UBAH BARIS INI MANUAL)
@@ -344,6 +355,209 @@ public class MainActivity extends Activity {
         return "";
     }
 
+    private boolean isColorLight(int color) {
+        double luminance = (0.299 * Color.red(color))
+                + (0.587 * Color.green(color))
+                + (0.114 * Color.blue(color));
+        return luminance >= 180.0;
+    }
+
+    private boolean isSplashBottomLight(int resId, int fallbackBgColor) {
+        if (resId == 0) {
+            return isColorLight(fallbackBgColor);
+        }
+        Bitmap bmp = null;
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeResource(getResources(), resId, bounds);
+
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                return isColorLight(fallbackBgColor);
+            }
+
+            int sampleSize = 1;
+            int maxDim = Math.max(bounds.outWidth, bounds.outHeight);
+            while (maxDim / sampleSize > 128) {
+                sampleSize *= 2;
+            }
+
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = sampleSize;
+            bmp = BitmapFactory.decodeResource(getResources(), resId, opts);
+            if (bmp == null) {
+                return isColorLight(fallbackBgColor);
+            }
+
+            int w = bmp.getWidth();
+            int h = bmp.getHeight();
+            int startX = (int) (w * 0.2f);
+            int endX = Math.max(startX + 1, (int) (w * 0.8f));
+            int startY = (int) (h * 0.72f);
+            int endY = Math.max(startY + 1, (int) (h * 0.96f));
+
+            int bgR = Color.red(fallbackBgColor);
+            int bgG = Color.green(fallbackBgColor);
+            int bgB = Color.blue(fallbackBgColor);
+
+            double totalLum = 0;
+            int count = 0;
+            int stepX = Math.max(1, (endX - startX) / 10);
+            int stepY = Math.max(1, (endY - startY) / 6);
+
+            for (int y = startY; y < endY; y += stepY) {
+                for (int x = startX; x < endX; x += stepX) {
+                    int px = bmp.getPixel(x, y);
+                    float alpha = Color.alpha(px) / 255f;
+                    int r = (int) (Color.red(px) * alpha + bgR * (1f - alpha));
+                    int g = (int) (Color.green(px) * alpha + bgG * (1f - alpha));
+                    int b = (int) (Color.blue(px) * alpha + bgB * (1f - alpha));
+                    totalLum += (0.299 * r) + (0.587 * g) + (0.114 * b);
+                    count++;
+                }
+            }
+            return count > 0 ? (totalLum / count) >= 180.0 : isColorLight(fallbackBgColor);
+        } catch (Throwable t) {
+            return isColorLight(fallbackBgColor);
+        } finally {
+            if (bmp != null && !bmp.isRecycled()) {
+                bmp.recycle();
+            }
+        }
+    }
+
+    private void updateVideoCenterCrop(TextureView tv, int videoWidth, int videoHeight) {
+        if (tv == null || videoWidth <= 0 || videoHeight <= 0) return;
+        float viewWidth = tv.getWidth();
+        float viewHeight = tv.getHeight();
+        if (viewWidth <= 0 || viewHeight <= 0) return;
+
+        float scaleX = 1.0f;
+        float scaleY = 1.0f;
+        float videoRatio = (float) videoWidth / (float) videoHeight;
+        float viewRatio = viewWidth / viewHeight;
+
+        if (videoRatio > viewRatio) {
+            scaleX = videoRatio / viewRatio;
+        } else {
+            scaleY = viewRatio / videoRatio;
+        }
+
+        Matrix matrix = new Matrix();
+        matrix.setScale(scaleX, scaleY, viewWidth / 2f, viewHeight / 2f);
+        tv.setTransform(matrix);
+    }
+
+    private void releaseSplashVideo() {
+        if (splashMediaPlayer != null) {
+            try {
+                if (splashMediaPlayer.isPlaying()) {
+                    splashMediaPlayer.stop();
+                }
+            } catch (Throwable ignored) {}
+            try {
+                splashMediaPlayer.release();
+            } catch (Throwable ignored) {}
+            splashMediaPlayer = null;
+        }
+    }
+
+    private void finishVideoSplashAndLock() {
+        if (videoSplashDone) return;
+        videoSplashDone = true;
+        triggerNativeAppLock();
+    }
+
+    private void setupSplashVideoPlayback(final int videoResId) {
+        splashVideoView = new TextureView(this);
+        splashVideoView.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+            @Override
+            public void onSurfaceTextureAvailable(SurfaceTexture surface, int width, int height) {
+                if (splashHidden || isFinishing()) return;
+                AssetFileDescriptor afd = null;
+                try {
+                    releaseSplashVideo();
+                    afd = getResources().openRawResourceFd(videoResId);
+                    if (afd == null) {
+                        finishVideoSplashAndLock();
+                        return;
+                    }
+                    MediaPlayer mp = new MediaPlayer();
+                    splashMediaPlayer = mp;
+                    mp.setDataSource(afd.getFileDescriptor(), afd.getStartOffset(), afd.getLength());
+                    afd.close();
+                    afd = null;
+
+                    mp.setSurface(new Surface(surface));
+                    mp.setVolume(0f, 0f);
+                    mp.setLooping(false);
+
+                    mp.setOnVideoSizeChangedListener(new MediaPlayer.OnVideoSizeChangedListener() {
+                        @Override
+                        public void onVideoSizeChanged(MediaPlayer mediaPlayer, int vw, int vh) {
+                            updateVideoCenterCrop(splashVideoView, vw, vh);
+                        }
+                    });
+                    mp.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
+                        @Override
+                        public void onPrepared(MediaPlayer mediaPlayer) {
+                            if (splashHidden || isFinishing()) {
+                                releaseSplashVideo();
+                                return;
+                            }
+                            updateVideoCenterCrop(splashVideoView, mediaPlayer.getVideoWidth(), mediaPlayer.getVideoHeight());
+                            try {
+                                mediaPlayer.start();
+                            } catch (Throwable t) {
+                                finishVideoSplashAndLock();
+                            }
+                        }
+                    });
+                    mp.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
+                        @Override
+                        public void onCompletion(MediaPlayer mediaPlayer) {
+                            finishVideoSplashAndLock();
+                        }
+                    });
+                    mp.setOnErrorListener(new MediaPlayer.OnErrorListener() {
+                        @Override
+                        public boolean onError(MediaPlayer mediaPlayer, int what, int extra) {
+                            releaseSplashVideo();
+                            finishVideoSplashAndLock();
+                            return true;
+                        }
+                    });
+                    mp.prepareAsync();
+                } catch (Throwable t) {
+                    if (afd != null) {
+                        try { afd.close(); } catch (IOException ignored) {}
+                    }
+                    releaseSplashVideo();
+                    finishVideoSplashAndLock();
+                }
+            }
+
+            @Override
+            public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int width, int height) {
+                if (splashMediaPlayer != null) {
+                    try {
+                        updateVideoCenterCrop(splashVideoView, splashMediaPlayer.getVideoWidth(), splashMediaPlayer.getVideoHeight());
+                    } catch (Throwable ignored) {}
+                }
+            }
+
+            @Override
+            public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) {
+                releaseSplashVideo();
+                return true;
+            }
+
+            @Override
+            public void onSurfaceTextureUpdated(SurfaceTexture surface) {
+            }
+        });
+    }
+
     private class ModernSpinner extends View {
         private static final int DOT_COUNT = 8;
         private static final long CYCLE_MS = 900L;
@@ -353,13 +567,13 @@ public class MainActivity extends Activity {
         private final float minDot;
         private final long startTime = android.os.SystemClock.uptimeMillis();
 
-        public ModernSpinner(Context context) {
+        public ModernSpinner(Context context, int spinnerColor) {
             super(context);
             float density = context.getResources().getDisplayMetrics().density;
             maxDot = density * 3.2f;
             minDot = density * 1.1f;
             dotPaint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
-            dotPaint.setColor(Color.WHITE);
+            dotPaint.setColor(spinnerColor);
             dotPaint.setStyle(android.graphics.Paint.Style.FILL);
         }
 
@@ -481,23 +695,62 @@ public class MainActivity extends Activity {
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
 
+        int themeColorInt = Color.parseColor(activeThemeColor);
+
         splash = new RelativeLayout(this);
-        splash.setBackgroundColor(Color.parseColor(activeThemeColor));
+        splash.setBackgroundColor(themeColorInt);
         splash.setClickable(true);
         splash.setFocusable(true);
 
-        ImageView bgImage = new ImageView(this);
         int splashResId = getResources().getIdentifier("splash_logo", "drawable", getPackageName());
         if (splashResId == 0) {
             splashResId = getResources().getIdentifier("splash", "drawable", getPackageName());
         }
+        int splashVideoResId = getResources().getIdentifier("splash_video", "raw", getPackageName());
+        int splashGifResId = getResources().getIdentifier("splash_anim", "raw", getPackageName());
+
+        ImageView bgImage = new ImageView(this);
+        bgImage.setScaleType(ImageView.ScaleType.CENTER_CROP);
         if (splashResId != 0) {
             bgImage.setImageResource(splashResId);
         }
-        bgImage.setScaleType(ImageView.ScaleType.CENTER_CROP);
         splash.addView(bgImage, new RelativeLayout.LayoutParams(
                 RelativeLayout.LayoutParams.MATCH_PARENT,
                 RelativeLayout.LayoutParams.MATCH_PARENT));
+
+        if (SPLASH_TIME > 0) {
+            if (splashVideoResId != 0) {
+                videoSplashActive = true;
+                setupSplashVideoPlayback(splashVideoResId);
+                splash.addView(splashVideoView, new RelativeLayout.LayoutParams(
+                        RelativeLayout.LayoutParams.MATCH_PARENT,
+                        RelativeLayout.LayoutParams.MATCH_PARENT));
+            } else if (splashGifResId != 0) {
+                try {
+                    if (splashResId != 0) {
+                        Glide.with(this)
+                                .asGif()
+                                .load(splashGifResId)
+                                .placeholder(splashResId)
+                                .centerCrop()
+                                .into(bgImage);
+                    } else {
+                        Glide.with(this)
+                                .asGif()
+                                .load(splashGifResId)
+                                .centerCrop()
+                                .into(bgImage);
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
+
+        boolean isLightSplash = isSplashBottomLight(splashResId, themeColorInt);
+        int spinnerColor = isLightSplash
+                ? (!isColorLight(themeColorInt) ? themeColorInt : Color.parseColor("#334155"))
+                : Color.WHITE;
+        int loadingTextColor = isLightSplash ? Color.parseColor("#334155") : Color.WHITE;
+        int versionTextColor = isLightSplash ? Color.parseColor("#64748B") : Color.parseColor("#EEEEEE");
 
         LinearLayout bottomLayout = new LinearLayout(this);
         bottomLayout.setOrientation(LinearLayout.VERTICAL);
@@ -513,7 +766,7 @@ public class MainActivity extends Activity {
         loadingRow.setOrientation(LinearLayout.HORIZONTAL);
         loadingRow.setGravity(Gravity.CENTER);
 
-        ModernSpinner spinner = new ModernSpinner(this);
+        ModernSpinner spinner = new ModernSpinner(this, spinnerColor);
         LinearLayout.LayoutParams spinnerParams = new LinearLayout.LayoutParams(
                 (int) (28 * getResources().getDisplayMetrics().density),
                 (int) (28 * getResources().getDisplayMetrics().density)
@@ -523,9 +776,11 @@ public class MainActivity extends Activity {
 
         TextView loadingText = new TextView(this);
         loadingText.setText("Loading...");
-        loadingText.setTextColor(Color.WHITE);
+        loadingText.setTextColor(loadingTextColor);
         loadingText.setTextSize(14);
-        loadingText.setShadowLayer(3, 1, 1, Color.parseColor("#40000000"));
+        if (!isLightSplash) {
+            loadingText.setShadowLayer(3, 1, 1, Color.parseColor("#40000000"));
+        }
 
         loadingRow.addView(spinner);
         loadingRow.addView(loadingText);
@@ -539,9 +794,11 @@ public class MainActivity extends Activity {
 
         TextView version = new TextView(this);
         version.setText("Versi " + appVersion);
-        version.setTextColor(Color.parseColor("#EEEEEE"));
+        version.setTextColor(versionTextColor);
         version.setTextSize(11);
-        version.setShadowLayer(3, 1, 1, Color.parseColor("#40000000"));
+        if (!isLightSplash) {
+            version.setShadowLayer(3, 1, 1, Color.parseColor("#40000000"));
+        }
 
         LinearLayout.LayoutParams vParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -556,7 +813,6 @@ public class MainActivity extends Activity {
 
         bottomLayout.setAlpha(0f);
         bottomLayout.animate().alpha(1f).setDuration(350).start();
-        bgImage.animate().scaleX(1.06f).scaleY(1.06f).setDuration(2500).start();
 
         disableAutofill(root, contentWrapper);
 
@@ -650,20 +906,39 @@ public class MainActivity extends Activity {
         }
 
         if (SPLASH_TIME > 0) {
-            splashHandler.postDelayed(new Runnable() {
-                @Override
-                public void run() {
-                    triggerNativeAppLock();
-                }
-            }, SPLASH_TIME);
+            if (videoSplashActive) {
+                splashHandler.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        finishVideoSplashAndLock();
+                    }
+                }, 6000);
 
-            splashHandler.postDelayed(new Runnable() {
-                @Override
-                public void run() {
-                    pageReady = true;
-                    tryHideSplash();
-                }
-            }, 5000);
+                splashHandler.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        pageReady = true;
+                        finishVideoSplashAndLock();
+                        tryHideSplash();
+                    }
+                }, 7500);
+            } else {
+                int effectiveSplashTime = (splashGifResId != 0) ? Math.max(SPLASH_TIME, 2500) : SPLASH_TIME;
+                splashHandler.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        triggerNativeAppLock();
+                    }
+                }, effectiveSplashTime);
+
+                splashHandler.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        pageReady = true;
+                        tryHideSplash();
+                    }
+                }, Math.max(5000, effectiveSplashTime + 3000));
+            }
         }
 
         setupBackNavigation();
@@ -715,6 +990,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         saveCookies();
+        releaseSplashVideo();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backInvokedCallback != null) {
             try {
                 getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(
@@ -957,6 +1233,7 @@ public class MainActivity extends Activity {
         splash.animate().alpha(0f).setDuration(250).withEndAction(new Runnable() {
             @Override
             public void run() {
+                releaseSplashVideo();
                 splash.setVisibility(View.GONE);
                 checkNotificationPermission();
 
@@ -1439,10 +1716,26 @@ public class MainActivity extends Activity {
                 Intent intent;
                 String chooserTitle;
 
-                if (acceptTypes != null && acceptTypes.length > 0 && acceptTypes[0].contains("image")) {
+                boolean acceptsVideo = false;
+                boolean acceptsImage = false;
+                if (acceptTypes != null) {
+                    for (String t : acceptTypes) {
+                        if (t == null) continue;
+                        if (t.contains("video")) acceptsVideo = true;
+                        if (t.contains("image")) acceptsImage = true;
+                    }
+                }
+
+                if (acceptsImage && !acceptsVideo) {
                     intent = new Intent(Intent.ACTION_PICK, android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI);
                     intent.setType("image/*");
                     chooserTitle = "Pilih Aplikasi Foto";
+                } else if (acceptsImage && acceptsVideo) {
+                    intent = new Intent(Intent.ACTION_GET_CONTENT);
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    intent.setType("*/*");
+                    intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/*", "video/mp4"});
+                    chooserTitle = "Pilih Gambar / GIF / Video MP4";
                 } else {
                     intent = new Intent(Intent.ACTION_GET_CONTENT);
                     intent.addCategory(Intent.CATEGORY_OPENABLE);

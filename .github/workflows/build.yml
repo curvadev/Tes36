@@ -55,7 +55,7 @@ on:
         required: false
         default: ''
       splash_url:
-        description: 'URL Splash PNG'
+        description: 'URL Splash (PNG, JPG, WebP, GIF, atau MP4)'
         required: false
         default: ''
       google_services_url:
@@ -333,7 +333,6 @@ jobs:
               done
               echo "Icon bawaan berhasil disalin ke semua folder mipmap."
             else
-              # Pengaman terakhir jika project tidak memiliki file ic_launcher sama sekali
               rm -rf app/src/main/res/mipmap-anydpi*
               mkdir -p app/src/main/res/drawable
               SAFE_COLOR="${THEME_COLOR:-#1791f4}"
@@ -353,26 +352,68 @@ jobs:
             fi
           fi
 
-          # 7. Pasang Splash Kustom (normalisasi ke PNG32 bersih agar lolos AAPT2)
+          # 7. Pasang Splash Kustom (Gambar PNG/JPG/WebP, Animasi GIF, atau Video MP4)
           if [ -n "$SPLASH_URL" ]; then
+            rm -f raw_splash custom_splash.png
             curl -fsSL -A "$UA" "$SPLASH_URL" -o raw_splash || true
             if [ -s raw_splash ]; then
-              if command -v convert >/dev/null 2>&1; then
-                convert "raw_splash[0]" -auto-orient -strip -resize "1080x1920>" PNG32:custom_splash.png || true
-              fi
-              if [ ! -s custom_splash.png ]; then
-                pip install -q pillow && python3 -c 'from PIL import Image; Image.open("raw_splash").convert("RGBA").save("custom_splash.png", "PNG")' || true
-              fi
+              MIME_TYPE=$(file -b --mime-type raw_splash 2>/dev/null | tr '[:upper:]' '[:lower:]')
+              URL_CLEAN=$(echo "$SPLASH_URL" | cut -d'?' -f1 | tr '[:upper:]' '[:lower:]')
+              echo "Splash kustom terunduh -> MIME: ${MIME_TYPE}, URL: ${URL_CLEAN}"
 
-              if [ -s custom_splash.png ] && file custom_splash.png | grep -qi "PNG image"; then
-                mkdir -p app/src/main/res/drawable
-                rm -f app/src/main/res/drawable/splash_logo.xml app/src/main/res/drawable/splash_logo.webp
-                cp custom_splash.png app/src/main/res/drawable/splash_logo.png
-                cp custom_splash.png app/src/main/res/drawable/splash.png
-                cp custom_splash.png app/src/main/res/drawable/logo_splash.png
-                echo "Splash screen kustom berhasil dinormalisasi & dipasang."
+              mkdir -p app/src/main/res/drawable app/src/main/res/raw
+              rm -f app/src/main/res/raw/splash_video.* app/src/main/res/raw/splash_anim.*
+
+              if echo "$MIME_TYPE" | grep -qE '^video/mp4$|^application/mp4$' || { echo "$URL_CLEAN" | grep -qE '\.mp4$' && file raw_splash | grep -qiE 'ISO Media|MP4'; }; then
+                cp raw_splash app/src/main/res/raw/splash_video.mp4
+                rm -f app/src/main/res/drawable/splash_logo.* app/src/main/res/drawable/splash.* app/src/main/res/drawable/logo_splash.*
+
+                # Ekstrak frame pertama MP4 sebagai poster awal & deteksi warna teks
+                if command -v ffmpeg >/dev/null 2>&1; then
+                  ffmpeg -y -loglevel error -i raw_splash -vframes 1 -vf "scale='min(1080,iw)':-2" custom_splash.png || true
+                fi
+                if [ -s custom_splash.png ] && file custom_splash.png | grep -qi "PNG image"; then
+                  cp custom_splash.png app/src/main/res/drawable/splash_logo.png
+                  cp custom_splash.png app/src/main/res/drawable/splash.png
+                  cp custom_splash.png app/src/main/res/drawable/logo_splash.png
+                fi
+                echo "Splash screen Video MP4 berhasil dipasang di res/raw/splash_video.mp4."
+
+              elif echo "$MIME_TYPE" | grep -qE '^image/gif$' || { echo "$URL_CLEAN" | grep -qE '\.gif$' && file raw_splash | grep -qi "GIF image"; }; then
+                cp raw_splash app/src/main/res/raw/splash_anim.gif
+                rm -f app/src/main/res/drawable/splash_logo.* app/src/main/res/drawable/splash.* app/src/main/res/drawable/logo_splash.*
+
+                # Ekstrak frame pertama GIF sebagai poster awal & deteksi warna teks
+                if command -v convert >/dev/null 2>&1; then
+                  convert "raw_splash[0]" -auto-orient -strip -resize "1080x1920>" PNG32:custom_splash.png || true
+                fi
+                if [ ! -s custom_splash.png ]; then
+                  pip install -q pillow && python3 -c 'from PIL import Image; Image.open("raw_splash").convert("RGBA").save("custom_splash.png", "PNG")' || true
+                fi
+                if [ -s custom_splash.png ] && file custom_splash.png | grep -qi "PNG image"; then
+                  cp custom_splash.png app/src/main/res/drawable/splash_logo.png
+                  cp custom_splash.png app/src/main/res/drawable/splash.png
+                  cp custom_splash.png app/src/main/res/drawable/logo_splash.png
+                fi
+                echo "Splash screen Animasi GIF berhasil dipasang di res/raw/splash_anim.gif."
+
               else
-                echo "Peringatan: File splash tidak valid, tetap menggunakan splash default."
+                if command -v convert >/dev/null 2>&1; then
+                  convert "raw_splash[0]" -auto-orient -strip -resize "1080x1920>" PNG32:custom_splash.png || true
+                fi
+                if [ ! -s custom_splash.png ]; then
+                  pip install -q pillow && python3 -c 'from PIL import Image; Image.open("raw_splash").convert("RGBA").save("custom_splash.png", "PNG")' || true
+                fi
+
+                if [ -s custom_splash.png ] && file custom_splash.png | grep -qi "PNG image"; then
+                  rm -f app/src/main/res/drawable/splash_logo.xml app/src/main/res/drawable/splash_logo.webp app/src/main/res/drawable/splash.webp
+                  cp custom_splash.png app/src/main/res/drawable/splash_logo.png
+                  cp custom_splash.png app/src/main/res/drawable/splash.png
+                  cp custom_splash.png app/src/main/res/drawable/logo_splash.png
+                  echo "Splash screen gambar statis berhasil dinormalisasi & dipasang."
+                else
+                  echo "Peringatan: File splash tidak valid, tetap menggunakan splash default."
+                fi
               fi
             fi
           fi

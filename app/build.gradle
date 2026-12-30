@@ -58,13 +58,15 @@ dependencies {
     // PUSTAKA BAWAAN CURVA PAYMENT LAMA ANDA
     // ==========================================
     implementation fileTree(dir: 'libs', include: ['*.jar'])
-    
+
     // FIREBASE KITA NAIKKAN VERSINYA AGAR KOMPATIBEL DENGAN SDK 36
     implementation platform('com.google.firebase:firebase-bom:33.1.2')
     implementation 'com.google.firebase:firebase-analytics'
     implementation 'com.google.firebase:firebase-messaging'
-    // Firebase IID sudah lama dihapus oleh Google, fiturnya sudah gabung di messaging, jadi tidak perlu dimasukkan lagi.
 
     // ZXING SCANNER KITA NAIKKAN VERSINYA AGAR KOMPATIBEL DENGAN SDK 36
     implementation 'com.journeyapps:zxing-android-embedded:4.3.0'
+
+    // GLIDE UNTUK DUKUNGAN ANIMASI GIF SPLASH SCREEN (ANDROID 7+)
+    implementation 'com.github.bumptech.glide:glide:4.16.0'
 }
